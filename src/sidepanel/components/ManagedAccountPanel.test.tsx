@@ -1,9 +1,20 @@
-import { describe, expect, it, vi, afterEach } from "vitest";
+import { describe, expect, it, vi, afterEach, beforeEach } from "vitest";
 import { render, screen, waitFor, fireEvent, cleanup } from "@testing-library/react";
+import { _resetForTests } from "@/lib/idb/db";
+import { acceptPrivacyPolicy, clearPrivacyConsent, getPrivacyConsent } from "@/lib/privacy-consent";
 import ManagedAccountPanel from "./ManagedAccountPanel";
 import type { Entitlement } from "@/lib/managed-auth";
 
-afterEach(() => cleanup());
+beforeEach(async () => {
+  await _resetForTests();
+  await acceptPrivacyPolicy("subscribe");
+});
+
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
 
 const active: Entitlement = {
   plan: "active", email: "u@x.com",
@@ -141,5 +152,62 @@ describe("ManagedAccountPanel", () => {
     render(<ManagedAccountPanel apiKey="sk-acc-r" deps={{ refresh }} />);
     await screen.findByText(/active via code/i); // 等渲染完成（redeemedUntil 文案）
     expect(screen.queryByText(/billed/i)).toBeNull();
+  });
+
+  it("active 且未同意隐私条款 → 显示官网条款链接与同意按钮，点击同意后隐藏卡片", async () => {
+    await clearPrivacyConsent();
+    const refresh = vi.fn(async (): Promise<Entitlement> => active);
+    render(<ManagedAccountPanel apiKey="sk-acc-consent" deps={{ refresh }} />);
+
+    expect(await screen.findByTestId("account-privacy-consent-card")).toBeTruthy();
+    const link = screen.getByTestId("account-privacy-policy-link") as HTMLAnchorElement;
+    expect(link.getAttribute("href")).toBe("https://www.pie.chat/privacy");
+
+    fireEvent.click(screen.getByTestId("account-privacy-agree"));
+    await waitFor(async () => {
+      expect(await getPrivacyConsent()).toMatchObject({ status: "accepted", source: "account_page" });
+    });
+    await waitFor(() =>
+      expect(screen.queryByTestId("account-privacy-consent-card")).toBeNull(),
+    );
+  });
+
+  it("redemption user inside holiday window sees promo banner with direct annual checkout CTA", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(Date.UTC(2026, 10, 26, 12, 0, 0));
+    const checkout = vi.fn(async () => {});
+    const ent: Entitlement = {
+      plan: "active",
+      email: "u@x.com",
+      subscription: { planName: "Pie Pro", currentPeriodEnd: 1799000000, cancelAtPeriodEnd: true, source: "redemption" },
+      quota: { weekly: { usedFraction: 0.2, resetAt: 1799400000 } },
+      models: [],
+    };
+    render(<ManagedAccountPanel apiKey="sk-redeem" deps={{ refresh: vi.fn(async () => ent), checkout }} />);
+    expect(await screen.findByTestId("holiday-redemption-banner")).toBeTruthy();
+    fireEvent.click(screen.getByTestId("holiday-promo-cta"));
+    await waitFor(() => expect(checkout).toHaveBeenCalledWith("sk-redeem", "year"));
+  });
+
+  it("hides holiday redemption banner outside window and for active Stripe / blocked users", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(Date.UTC(2026, 10, 26, 12, 0, 0));
+
+    render(<ManagedAccountPanel apiKey="sk-stripe" deps={{ refresh: vi.fn(async () => active) }} />);
+    expect(await screen.findByText("Pie Pro")).toBeTruthy();
+    expect(screen.queryByTestId("holiday-redemption-banner")).toBeNull();
+
+    cleanup();
+    vi.setSystemTime(Date.UTC(2026, 11, 26, 0, 0, 0));
+    const redemptionEnt: Entitlement = {
+      plan: "active",
+      email: "u@x.com",
+      subscription: { planName: "Pie Pro", currentPeriodEnd: 1799000000, cancelAtPeriodEnd: true, source: "redemption" },
+      quota: null,
+      models: [],
+    };
+    render(<ManagedAccountPanel apiKey="sk-redeem" deps={{ refresh: vi.fn(async () => redemptionEnt) }} />);
+    expect(await screen.findByText(/Active via code/i)).toBeTruthy();
+    expect(screen.queryByTestId("holiday-redemption-banner")).toBeNull();
   });
 });

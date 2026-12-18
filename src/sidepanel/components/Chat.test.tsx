@@ -101,6 +101,8 @@ import { listInstances, getActiveInstance, getInstance } from "@/lib/instances";
 import { resolveSelection } from "@/lib/model-selection-resolver";
 // Import the mocked sessions/storage so individual tests can override getSessionMeta.
 import { getSessionMeta } from "@/lib/sessions/storage";
+import { cacheEntitlement, _clearEntitlementCacheForTests } from "@/lib/managed-account";
+import { _resetForTests } from "@/lib/idb/db";
 
 // ── UseSession mock ──────────────────────────────────────────────────────────
 // Build a minimal UseSession shape with no-op vi.fn() defaults so Chat can
@@ -118,13 +120,10 @@ function makeSession(overrides?: Partial<UseSession>): UseSession {
     streamingText: "",
     streamingThinking: "",
     error: null,
-    errorKind: null,
-    errorRetryable: false,
     toast: null,
     sendMessage: vi.fn(),
     abort: vi.fn(),
     resumeTask: vi.fn(),
-    retryTask: vi.fn(),
     discardTask: vi.fn(),
     clearMessages: vi.fn().mockResolvedValue(undefined),
     clearError: vi.fn(),
@@ -194,6 +193,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  vi.useRealTimers();
   vi.restoreAllMocks();
 });
 
@@ -1531,6 +1531,131 @@ describe("Chat — deep research shortcut", () => {
     );
     fireEvent.click(await screen.findByRole("button", { name: /more tools/i }));
     expect(screen.queryByTestId("chat-deep-research")).toBeNull();
+  });
+});
+
+describe("Chat — 零配置空态", () => {
+  // 登录即落盘后，「有 instance」不再等于「有可用配置」：plan none 的官方
+  // instance 会被 resolver 跳过（见 model-selection-resolver 的单测），所以
+  // hasConfig 必须由 resolveSelection 的返回值决定，而不是 instances 长度。
+  it("只有 plan none 的官方账号（无 BYOK）→ 零配置空态 + 账号入口", async () => {
+    const managed = { id: "inst-m", provider: "managed", nickname: "a@b.com", apiKey: "sk-none", createdAt: 0 };
+    vi.mocked(listInstances).mockResolvedValue([managed] as import("@/lib/instances").DecryptedInstance[]);
+    vi.mocked(resolveSelection).mockResolvedValue(null);
+    const onOpenSettings = vi.fn();
+    const onOpenAccountSettings = vi.fn();
+    render(
+      <Chat
+        providerLabel={null}
+        onOpenSettings={onOpenSettings}
+        onOpenAccountSettings={onOpenAccountSettings}
+        session={makeSession()}
+      />,
+    );
+    const accountCta = await screen.findByTestId("chat-open-account");
+    expect(screen.queryByTestId("model-picker")).toBeNull(); // 不进 composer
+
+    fireEvent.click(accountCta);
+    expect(onOpenAccountSettings).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByTestId("chat-open-settings"));
+    expect(onOpenSettings).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("Chat — empty-state holiday home promo guide", () => {
+  it("renders dismissible holiday promo card inside window, routes CTA to account, and persists dismissal", async () => {
+    await _resetForTests();
+    _clearEntitlementCacheForTests();
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(Date.UTC(2026, 10, 26, 12, 0, 0));
+    seedProvider("anthropic");
+    const onOpenAccount = vi.fn();
+
+    render(
+      <Chat
+        providerLabel="Anthropic"
+        onOpenSettings={vi.fn()}
+        onOpenAccount={onOpenAccount}
+        session={makeSession()}
+      />,
+    );
+
+    expect(await screen.findByTestId("holiday-home-banner")).toBeTruthy();
+    fireEvent.click(screen.getByTestId("holiday-promo-cta"));
+    expect(onOpenAccount).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("holiday-promo-dismiss"));
+    });
+    expect(screen.queryByTestId("holiday-home-banner")).toBeNull();
+
+    // Remounting keeps it hidden because dismissal is persisted in IDB config store.
+    cleanup();
+    render(
+      <Chat
+        providerLabel="Anthropic"
+        onOpenSettings={vi.fn()}
+        onOpenAccount={onOpenAccount}
+        session={makeSession()}
+      />,
+    );
+    await screen.findByRole("button", { name: /more tools/i });
+    expect(screen.queryByTestId("holiday-home-banner")).toBeNull();
+  });
+
+  it("hides home promo card for active Stripe subscribers and outside holiday window", async () => {
+    await _resetForTests();
+    _clearEntitlementCacheForTests();
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(Date.UTC(2026, 10, 26, 12, 0, 0));
+
+    const managed = {
+      id: "inst-m",
+      provider: "managed" as const,
+      nickname: "pro@pie.chat",
+      apiKey: "sk-pro",
+      createdAt: 0,
+    };
+    vi.mocked(listInstances).mockResolvedValue([managed]);
+    vi.mocked(getInstance).mockResolvedValue(managed);
+    vi.mocked(resolveSelection).mockResolvedValue({ instanceId: "inst-m", model: "default" });
+    await cacheEntitlement("sk-pro", {
+      plan: "active",
+      email: "pro@pie.chat",
+      subscription: {
+        planName: "Pie Pro",
+        currentPeriodEnd: 1799000000,
+        cancelAtPeriodEnd: false,
+        source: "stripe",
+      },
+      quota: null,
+      models: [{ id: "default", name: "Default", vision: false, maxContextTokens: 200000, costLevel: 1 }],
+    });
+
+    render(
+      <Chat
+        providerLabel="Pie Official"
+        onOpenSettings={vi.fn()}
+        onOpenAccount={vi.fn()}
+        session={makeSession()}
+      />,
+    );
+    await screen.findByRole("button", { name: /more tools/i });
+    expect(screen.queryByTestId("holiday-home-banner")).toBeNull();
+
+    cleanup();
+    vi.setSystemTime(Date.UTC(2026, 11, 26, 0, 0, 0));
+    seedProvider("anthropic");
+    render(
+      <Chat
+        providerLabel="Anthropic"
+        onOpenSettings={vi.fn()}
+        onOpenAccount={vi.fn()}
+        session={makeSession()}
+      />,
+    );
+    await screen.findByRole("button", { name: /more tools/i });
+    expect(screen.queryByTestId("holiday-home-banner")).toBeNull();
   });
 });
 

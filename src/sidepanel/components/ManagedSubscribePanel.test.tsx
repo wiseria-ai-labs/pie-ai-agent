@@ -1,10 +1,17 @@
-import { describe, expect, it, vi, afterEach } from "vitest";
+import { describe, expect, it, vi, afterEach, beforeEach } from "vitest";
 import { render, screen, fireEvent, waitFor, cleanup, act } from "@testing-library/react";
+import { _resetForTests } from "@/lib/idb/db";
 import type { LoginResult, Entitlement } from "@/lib/managed-auth";
+import { getPrivacyConsent, PRIVACY_POLICY_URL } from "@/lib/privacy-consent";
 import ManagedSubscribePanel from "./ManagedSubscribePanel";
+
+beforeEach(async () => {
+  await _resetForTests();
+});
 
 afterEach(() => {
   cleanup();
+  vi.useRealTimers();
 });
 
 describe("ManagedSubscribePanel", () => {
@@ -156,6 +163,28 @@ describe("ManagedSubscribePanel", () => {
     expect(screen.queryByText(/first month/i)).toBeNull();
   });
 
+  it("订阅页展示隐私条款提示与外链，点击订阅或兑换成功自动记录同意", async () => {
+    const checkout = vi.fn(async () => {});
+    render(<ManagedSubscribePanel
+      onCreated={vi.fn()}
+      deps={{
+        login: vi.fn(async (): Promise<LoginResult> => ({ apiKey: "sk-v", entitlement: { plan: "none", email: "u@x.com", subscription: null, quota: null, models: [] } })),
+        checkout,
+      }}
+    />);
+    fireEvent.click(screen.getByRole("button", { name: /sign in with google/i }));
+    const notice = await screen.findByTestId("subscribe-privacy-notice");
+    const link = notice.querySelector("a") as HTMLAnchorElement;
+    expect(link.getAttribute("href")).toBe(PRIVACY_POLICY_URL);
+    expect(link.getAttribute("target")).toBe("_blank");
+    expect(await getPrivacyConsent()).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: /^subscribe$/i }));
+    await waitFor(async () => {
+      expect(await getPrivacyConsent()).toMatchObject({ status: "accepted", source: "subscribe" });
+    });
+  });
+
   it("登录后（plan:none）显示兑换输入框；兑换成功转 active → onCreated", async () => {
     const login = vi.fn(async (): Promise<LoginResult> => ({
       apiKey: "sk-v",
@@ -171,6 +200,7 @@ describe("ManagedSubscribePanel", () => {
     fireEvent.change(screen.getByPlaceholderText(/PIE-/), { target: { value: "PIE-AAAAA-BBBBB-CCCCC" } });
     fireEvent.click(screen.getByRole("button", { name: /^redeem$/i }));
     await waitFor(() => expect(onCreated).toHaveBeenCalledWith("sk-v", "u@x.com"));
+    expect(await getPrivacyConsent()).toMatchObject({ status: "accepted", source: "redeem" });
   });
 
   const pricingEnt = (over: Record<string, unknown> = {}) => ({
@@ -215,6 +245,8 @@ describe("ManagedSubscribePanel", () => {
   });
 
   it("intro 在场 → 月付卡显示首月促销价 + 说明", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(Date.UTC(2026, 9, 1, 0, 0, 0));
     render(<ManagedSubscribePanel onCreated={vi.fn()} deps={{
       login: vi.fn(async (): Promise<LoginResult> => ({ apiKey: "sk-v", entitlement: pricingEnt({
         pricing: { currency: "usd", monthly: { amount: 599, introAmount: 299, introPercentOff: 50 }, annual: { amount: 6200, perMonthAmount: 517, savePercent: 14 } },
@@ -227,6 +259,8 @@ describe("ManagedSubscribePanel", () => {
   });
 
   it("年付卡显示省钱徽标 + 月均说明", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(Date.UTC(2026, 9, 1, 0, 0, 0));
     render(<ManagedSubscribePanel onCreated={vi.fn()} deps={{
       login: vi.fn(async (): Promise<LoginResult> => ({ apiKey: "sk-v", entitlement: pricingEnt() })),
       checkout: vi.fn(async () => {}),
@@ -234,6 +268,63 @@ describe("ManagedSubscribePanel", () => {
     fireEvent.click(screen.getByRole("button", { name: /sign in with google/i }));
     expect(await screen.findByText(/~14%/)).toBeTruthy();
     expect(screen.getByText(/USD\s*5\.17/)).toBeTruthy();
+  });
+
+  it("holiday window (pricing present) → Annual shows $31.49 half-price, strikethrough $62.99, 50% OFF badge, ≈$2.62/mo, and HOLIDAY50 callout", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(Date.UTC(2026, 10, 26, 12, 0, 0));
+    render(<ManagedSubscribePanel onCreated={vi.fn()} deps={{
+      login: vi.fn(async (): Promise<LoginResult> => ({
+        apiKey: "sk-v",
+        entitlement: pricingEnt({
+          pricing: {
+            currency: "usd",
+            monthly: { amount: 599, introAmount: 299, introPercentOff: 50 },
+            annual: { amount: 6299, perMonthAmount: 525, savePercent: 12 },
+          },
+        }),
+      })),
+      checkout: vi.fn(async () => {}),
+    }} />);
+    fireEvent.click(screen.getByRole("button", { name: /sign in with google/i }));
+    expect((await screen.findByTestId("holiday-annual-price")).textContent).toMatch(/USD\s*31\.49/);
+    expect(screen.getByTestId("holiday-annual-original").textContent).toMatch(/USD\s*62\.99/);
+    expect(screen.getByTestId("holiday-annual-badge").textContent).toContain("50% OFF");
+    expect(screen.getByTestId("holiday-annual-per-month").textContent).toMatch(/USD\s*2\.62/);
+    expect(screen.getByTestId("holiday-checkout-code-callout")).toBeTruthy();
+    expect(screen.getByText("HOLIDAY50")).toBeTruthy();
+  });
+
+  it("holiday window (!pricing fallback) → shows HOLIDAY50 callout for plan=none, hides for plan=blocked", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(Date.UTC(2026, 10, 26, 12, 0, 0));
+    render(<ManagedSubscribePanel onCreated={vi.fn()} deps={{
+      login: vi.fn(async (): Promise<LoginResult> => ({
+        apiKey: "sk-v",
+        entitlement: { plan: "none", email: "u@x.com", subscription: null, quota: null, models: [] },
+      })),
+      checkout: vi.fn(async () => {}),
+    }} />);
+    fireEvent.click(screen.getByRole("button", { name: /sign in with google/i }));
+    expect(await screen.findByTestId("holiday-checkout-code-callout")).toBeTruthy();
+
+    cleanup();
+    render(<ManagedSubscribePanel onCreated={vi.fn()} deps={{
+      login: vi.fn(async (): Promise<LoginResult> => ({
+        apiKey: "sk-v",
+        entitlement: {
+          plan: "blocked",
+          email: "u@x.com",
+          subscription: { planName: "Pie Pro", currentPeriodEnd: 1750000000, cancelAtPeriodEnd: false, source: "stripe" },
+          quota: null,
+          models: [],
+        },
+      })),
+      checkout: vi.fn(async () => {}),
+    }} />);
+    fireEvent.click(screen.getByRole("button", { name: /sign in with google/i }));
+    await screen.findByRole("button", { name: /subscribe/i });
+    expect(screen.queryByTestId("holiday-checkout-code-callout")).toBeNull();
   });
 
   it("无 pricing → 单 Subscribe 按钮（向后兼容）", async () => {
