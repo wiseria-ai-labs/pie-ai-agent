@@ -145,6 +145,7 @@ async function findSession(token) {
         resolve({
           sid,
           userMsgs: (meta.value.messages ?? []).filter((m) => m.role === 'user').length,
+          failedRows: (meta.value.messages ?? []).filter((m) => m.role === 'agent-summary' && !m.success).length,
           agent: agent && {
             stepIndex: agent.stepIndex,
             agentMessagesLen: agent.agentMessages?.length ?? 0,
@@ -301,6 +302,10 @@ await scenario('S1', async () => {
   check('S1i 成功后：横幅消失、final answer 出现、用户气泡仍 = 1（meta user msgs = 1）',
     bannerGone && finalVisible && b2 === 1 && ses3?.userMsgs === 1,
     `bannerGone=${bannerGone} final=${finalVisible} bubbles=${b2} metaUserMsgs=${ses3?.userMsgs}`);
+  const failedUi = await page.getByText('LLM stream error', { exact: false }).count();
+  check('S1j 重试成功后不残留失败行（UI + 持久化）',
+    failedUi === 0 && ses3?.failedRows === 0,
+    `uiFailedRows=${failedUi} persistedFailedRows=${ses3?.failedRows}`);
 });
 
 // ═════ S2 第一步就失败（+ S3b）═════
@@ -347,6 +352,10 @@ await scenario('S2', async () => {
     r2.length === 1 && userTurns === 1 && (await page.getByText('final answer two').count()) > 0
       && (await bubbleCount(TOKEN)) === 1 && (await banner().count()) === 0 && ses2?.userMsgs === 1,
     `reqs=${r2.length} userTurnsWithToken=${userTurns} tokenHits=${countOf(in2, TOKEN)} bubbles=${await bubbleCount(TOKEN)} metaUserMsgs=${ses2?.userMsgs}`);
+  const failedUi2 = await page.getByText('LLM stream error', { exact: false }).count();
+  check('S2c 重试成功后不残留失败行（UI + 持久化）',
+    failedUi2 === 0 && ses2?.failedRows === 0,
+    `uiFailedRows=${failedUi2} persistedFailedRows=${ses2?.failedRows}`);
 });
 
 // ═════ S4 错误详情 ═════

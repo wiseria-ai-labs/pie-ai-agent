@@ -22,7 +22,7 @@ import {
 } from "@/lib/sessions/storage";
 import { deriveTitleFromMessages } from "@/lib/sessions/title";
 import { buildRewindAgentTombstone } from "./rewind";
-import { buildRetryChatMessages } from "./retry";
+import { buildRetryChatMessages, dropRetriedFailure } from "./retry";
 import { hardDeleteSession } from "@/lib/sessions/lifecycle";
 import { useStoreChange } from "@/sidepanel/hooks/useStoreChange";
 import type { SessionAgentState, SessionMeta, SessionStatus } from "@/lib/sessions/types";
@@ -922,8 +922,11 @@ export function useSession(): UseSession {
       slot.messages,
       slot.unconsumedInstructionIds,
     );
+    const messages = dropRetriedFailure(slot.messages, slot.unconsumedInstructionIds);
+    if (messages !== slot.messages) void persistMessagesById(id, messages);
 
     patchSlot(id, {
+      messages,
       streaming: true,
       streamFinished: false,
       accumulated: "",
@@ -954,7 +957,7 @@ export function useSession(): UseSession {
         });
       }
     });
-  }, [patchSlot, t]);
+  }, [patchSlot, persistMessagesById, t]);
 
   const discardTask = useCallback((confirmationId: string) => {
     const id = sessionIdRef.current;

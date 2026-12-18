@@ -54,3 +54,26 @@ export function buildRetryChatMessages(
     };
   });
 }
+
+/**
+ * Issue #500 — the failed `agent-summary` row of the error being retried is
+ * superseded by the retry, so drop it (otherwise every failed attempt stacks a
+ * "FAILED" row above the eventual answer). Only the latest summary is a
+ * candidate, and only if no real user turn follows it (queued mid-task
+ * instructions may sit after it — `insertBeforeInstructions`).
+ */
+export function dropRetriedFailure(
+  messages: DisplayMessage[],
+  unconsumedInstructionIds?: ReadonlySet<string>,
+): DisplayMessage[] {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const m = messages[i]!;
+    if (m.role === "agent-summary") {
+      return m.success ? messages : [...messages.slice(0, i), ...messages.slice(i + 1)];
+    }
+    if (m.role === "user" && !(m.id !== undefined && unconsumedInstructionIds?.has(m.id))) {
+      return messages;
+    }
+  }
+  return messages;
+}
