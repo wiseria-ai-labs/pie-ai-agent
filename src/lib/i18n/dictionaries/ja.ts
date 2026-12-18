@@ -470,6 +470,8 @@ export const jaDict = {
     pausedDescription: "service worker の再起動でタスクが中断されました。",
     resumeTaskAria: "一時停止中のタスクを再開",
     resumeTask: "タスクを再開",
+    retryTaskAria: "失敗したリクエストを再試行",
+    retryTask: "再試行",
     dismissNotification: "通知を閉じる",
     pageContentReferences: "ページ内容の参照",
     readyDescription: "読み取り、クリック、フォーム入力、タブ管理ができます。危険な操作は承認を待ちます。",

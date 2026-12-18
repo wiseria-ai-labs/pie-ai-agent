@@ -22,6 +22,7 @@ import {
 } from "@/lib/sessions/storage";
 import { deriveTitleFromMessages } from "@/lib/sessions/title";
 import { buildRewindAgentTombstone } from "./rewind";
+import { buildRetryChatMessages } from "./retry";
 import { hardDeleteSession } from "@/lib/sessions/lifecycle";
 import { useStoreChange } from "@/sidepanel/hooks/useStoreChange";
 import type { SessionAgentState, SessionMeta, SessionStatus } from "@/lib/sessions/types";
@@ -141,6 +142,8 @@ export interface UseSession {
   /** 最近一次 chat-error 的机读分类（见 ErrorKind）。null = 无/未分类。
    *  驱动 Chat 错误气泡下的 managed CTA（budget→管理订阅 / auth→重登提示）。 */
   errorKind: import("@/lib/model-router/types").ErrorKind | null;
+  /** Issue #500 — 当前错误是否来自模型 API 流报错（true 时横幅渲染「重试」按钮）。 */
+  errorRetryable: boolean;
   /** M2-U2 — transient toast from the SW (e.g. SEC-PLAN-009 flood warn).
    *  Rendered by Chat as a dismissable banner. Not persisted. */
   toast: { level: "warn" | "error" | "info"; text: string } | null;
@@ -175,6 +178,11 @@ export interface UseSession {
   /** M1-U5 — user clicks 'Resume task' on a paused session. SW
    *  decides whether to drift-card or restart the loop. */
   resumeTask: () => void;
+  /** Issue #500 — user clicks 'Retry' on a retryable LLM stream error banner.
+   *  Clears the error, enters streaming without adding a new user bubble, and
+   *  asks the SW to resume from the preserved step snapshot (or replay the
+   *  original message when step 1 failed). */
+  retryTask: () => void;
   /** M1-U5 — user clicks 'Discard task' on the R11 drift card. */
   discardTask: (confirmationId: string) => void;
   /** Clears the message history both in React state and in storage. */
@@ -590,6 +598,7 @@ export function useSession(): UseSession {
         streamingThinking: "",
         error: null,
         errorKind: null,
+        errorRetryable: false,
         ratelimitResumeAt: null,
         // A new task supersedes any delayed rejection from the previous one.
         unconsumedInstructionIds: new Set(),
@@ -675,6 +684,8 @@ export function useSession(): UseSession {
           streaming: false,
           streamFinished: true,
           error: t("errors.connectBackgroundFailedRetry"),
+          errorKind: null,
+          errorRetryable: false,
         });
         return;
       }
@@ -891,6 +902,7 @@ export function useSession(): UseSession {
       streamFinished: false,
       error: null,
       errorKind: null,
+      errorRetryable: false,
     });
     const sent = swPort.send(id, { type: "resume-task", sessionId: id });
     if (!sent) {
@@ -898,6 +910,51 @@ export function useSession(): UseSession {
       patchSlot(id, { streaming: false, streamFinished: true });
     }
   }, [patchSlot]);
+
+  const retryTask = useCallback(() => {
+    const id = sessionIdRef.current;
+    if (!id) return;
+    const slot = slotsRef.current.get(id);
+    if (!slot || slot.streaming || !slot.errorRetryable) return;
+
+    const anchorPinPromise = captureActivePinnedTab();
+    const chatMessages = buildRetryChatMessages(
+      slot.messages,
+      slot.unconsumedInstructionIds,
+    );
+
+    patchSlot(id, {
+      streaming: true,
+      streamFinished: false,
+      accumulated: "",
+      streamingText: "",
+      streamingThinking: "",
+      error: null,
+      errorKind: null,
+      errorRetryable: false,
+      ratelimitResumeAt: null,
+    });
+
+    void anchorPinPromise.then((anchorPin) => {
+      if (!slotsRef.current.get(id)?.streaming) return;
+      const sent = swPort.send(id, {
+        type: "chat-start",
+        messages: chatMessages,
+        sessionId: id,
+        retry: true,
+        ...(anchorPin ? { anchorTabId: anchorPin.tabId } : {}),
+      });
+      if (!sent) {
+        patchSlot(id, {
+          streaming: false,
+          streamFinished: true,
+          error: t("errors.connectBackgroundFailedRetry"),
+          errorKind: null,
+          errorRetryable: false,
+        });
+      }
+    });
+  }, [patchSlot, t]);
 
   const discardTask = useCallback((confirmationId: string) => {
     const id = sessionIdRef.current;
@@ -926,6 +983,7 @@ export function useSession(): UseSession {
       messages: [],
       error: null,
       errorKind: null,
+      errorRetryable: false,
       toast: null,
       pendingByChatMessageId: new Map(),
       unconsumedInstructionIds: new Set(),
@@ -935,7 +993,9 @@ export function useSession(): UseSession {
   }, [patchSlot, persistMessagesById]);
 
   const clearError = useCallback(() => {
-    if (sessionIdRef.current) patchSlot(sessionIdRef.current, { error: null, errorKind: null });
+    if (sessionIdRef.current) {
+      patchSlot(sessionIdRef.current, { error: null, errorKind: null, errorRetryable: false });
+    }
   }, [patchSlot]);
   const clearToast = useCallback(() => {
     if (sessionIdRef.current) patchSlot(sessionIdRef.current, { toast: null });
@@ -1012,6 +1072,7 @@ export function useSession(): UseSession {
         messages: metaForActivate.messages ?? [],
         error: null,
         errorKind: null,
+        errorRetryable: false,
         toast: null,
         accumulated: "",
         streamingText: "",
@@ -1155,6 +1216,7 @@ export function useSession(): UseSession {
     ratelimitResumeAt: active.ratelimitResumeAt,
     error: active.error,
     errorKind: active.errorKind,
+    errorRetryable: active.errorRetryable,
     toast: active.toast,
     quotes: active.quotes,
     usage: active.usage, // Issue #59
@@ -1165,6 +1227,7 @@ export function useSession(): UseSession {
     cancelPendingInstruction, // Issue #34
     abort,
     resumeTask,
+    retryTask,
     discardTask,
     clearMessages,
     clearError,

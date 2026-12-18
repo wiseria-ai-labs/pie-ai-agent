@@ -16,6 +16,8 @@ export type SessionRuntimeSlot = {
   error: string | null;
   /** 最近一次 chat-error 的分类（见 ErrorKind）。null = 无/未分类。 */
   errorKind: import("@/lib/model-router/types").ErrorKind | null;
+  /** Issue #500 — 当前报错是否来自模型 API 流（允许横幅渲染「重试」按钮）。 */
+  errorRetryable: boolean;
   toast: { level: "warn" | "error" | "info"; text: string } | null;
   messages: DisplayMessage[];
   /** Mid-stream text accumulator. Equivalent to the legacy
@@ -58,6 +60,7 @@ export const EMPTY_SLOT: SessionRuntimeSlot = {
   streamingText: "",
   error: null,
   errorKind: null,
+  errorRetryable: false,
   toast: null,
   messages: [],
   accumulated: "",

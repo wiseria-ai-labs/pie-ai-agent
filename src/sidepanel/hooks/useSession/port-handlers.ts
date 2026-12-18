@@ -172,6 +172,7 @@ export function createPortHandlers(deps: CreatePortHandlersDeps): PortHandlers {
       patchSlot(id, {
         error: msg.error,
         errorKind: msg.kind ?? null,
+        errorRetryable: msg.retryable === true,
         messages: next,
         accumulated: "",
         streamingThinking: "",
@@ -430,6 +431,7 @@ export function createPortHandlers(deps: CreatePortHandlersDeps): PortHandlers {
         streamingThinking: "",
         error: null,
         errorKind: null,
+        errorRetryable: false,
         pendingByChatMessageId: new Map(),
         unconsumedInstructionIds: new Set(),
         cancelledInstructionMessages: new Map(),

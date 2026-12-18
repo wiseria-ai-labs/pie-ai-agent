@@ -275,6 +275,19 @@ describe("buildDoneSnapshot — abort preserves history, others tombstone", () =
     expect(snap!.lastTaskSynth).toContain("已完成");
   });
 
+  it("llm-error (no image) → returns null so emitDone preserves snapshot for manual retry (#500)", () => {
+    expect(buildDoneSnapshot("llm-error", /*hasImageContent*/ false, "[任务失败] 503", undefined)).toBeNull();
+  });
+
+  it("llm-error WITH image → still tombstones with synth (R14: image bytes not in storage)", () => {
+    const snap = buildDoneSnapshot("llm-error", /*hasImageContent*/ true, "[任务失败] 503", undefined);
+    expect(snap).not.toBeNull();
+    expect(snap!.agentMessages).toEqual([]);
+    expect(snap!.stepIndex).toBe(0);
+    expect(snap!.taskActive).toBe(false);
+    expect(snap!.lastTaskSynth).toBe("[任务失败] 503");
+  });
+
   it("fail / max-steps → tombstone (non-null)", () => {
     expect(buildDoneSnapshot("fail", false, "s", undefined)).not.toBeNull();
     expect(buildDoneSnapshot("max-steps", false, "s", undefined)).not.toBeNull();

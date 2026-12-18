@@ -471,6 +471,8 @@ export const es419Dict = {
     pausedDescription: "Tarea interrumpida por reinicio del service worker.",
     resumeTaskAria: "Reanudar la tarea pausada",
     resumeTask: "REANUDAR TAREA",
+    retryTaskAria: "Reintentar la solicitud fallida",
+    retryTask: "Reintentar",
     dismissNotification: "Cerrar notificación",
     pageContentReferences: "referencias al contenido de la página",
     readyDescription: "Puedo leerla, hacer clic, llenar formularios y administrar pestañas. Cualquier acción riesgosa espera tu aprobación.",

@@ -3,6 +3,7 @@ import type { AgentMessage, ToolDefinition, StreamEvent } from "@/lib/model-rout
 import { readSSELines } from "@/lib/model-router/sse";
 import { fetchWithRetry } from "./_shared/fetch-retry";
 import { displayProviderName } from "./_shared/openai-compat-core";
+import { extractUpstreamErrorDetail, formatHttpProviderError } from "./_shared/error-format";
 
 /**
  * OpenAI provider — Responses API (`/v1/responses`) wire.
@@ -173,13 +174,26 @@ export async function* streamChat(
 
   if (!response.ok) {
     const text = await response.text().catch(() => "");
+    const detail = extractUpstreamErrorDetail(text);
     if (response.status === 401) {
-      yield { type: "error", error: `Invalid ${name} API key`, kind: "auth" };
+      yield {
+        type: "error",
+        error: formatHttpProviderError({ providerName: name, status: response.status, detail, category: "auth" }),
+        kind: "auth",
+      };
     } else if (response.status === 429) {
       const retryAfter = response.headers.get("retry-after");
-      yield { type: "error", error: `${name} rate limit exceeded${retryAfter ? `. Retry after ${retryAfter}s` : ""}`, kind: "ratelimit" };
+      yield {
+        type: "error",
+        error: formatHttpProviderError({ providerName: name, status: response.status, detail, retryAfter, category: "ratelimit" }),
+        kind: "ratelimit",
+      };
     } else {
-      yield { type: "error", error: `${name} API error (${response.status}): ${text}`, kind: "http" };
+      yield {
+        type: "error",
+        error: formatHttpProviderError({ providerName: name, status: response.status, detail, category: "http" }),
+        kind: "http",
+      };
     }
     return;
   }
@@ -317,10 +331,18 @@ export async function* streamChat(
           return;
         }
         case "response.failed":
-          yield { type: "error", error: `${name} API error: ${data.response?.error?.message ?? "response failed"}`, kind: "http" };
+          yield {
+            type: "error",
+            error: `${name} API error: ${extractUpstreamErrorDetail(data.response?.error) || "response failed"}`,
+            kind: "http",
+          };
           return;
         case "error":
-          yield { type: "error", error: `${name} API error: ${data.message ?? "unknown stream error"}`, kind: "http" };
+          yield {
+            type: "error",
+            error: `${name} API error: ${extractUpstreamErrorDetail(data.message ?? data) || "unknown stream error"}`,
+            kind: "http",
+          };
           return;
       }
     }

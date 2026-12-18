@@ -426,12 +426,61 @@ describe("openai /v1/responses stream mapping", () => {
     ]);
   });
 
-  it("401 → auth-kind error", async () => {
-    const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response("nope", { status: 401 }));
+  it("401 → auth-kind error with status and upstream message", async () => {
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response('{"error":{"message":"Incorrect API key provided"}}', { status: 401 }),
+    );
     try {
       const out: StreamEvent[] = [];
       for await (const ev of streamChat({ ...BASE, model: "gpt-5.6-sol" }, [{ role: "user", content: "hi" }])) out.push(ev);
-      expect(out).toEqual([{ type: "error", error: expect.stringContaining("API key"), kind: "auth" }]);
+      expect(out).toEqual([
+        {
+          type: "error",
+          error: "Invalid openai API key (401): Incorrect API key provided",
+          kind: "auth",
+        },
+      ]);
+    } finally {
+      fetchMock.mockRestore();
+    }
+  });
+
+  it("429 → ratelimit-kind error with status, retry-after, and upstream message", async () => {
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
+      new Response('{"error":{"message":"You exceeded your current quota"}}', {
+        status: 429,
+        headers: { "retry-after": "5" },
+      }),
+    );
+    try {
+      const out: StreamEvent[] = [];
+      for await (const ev of streamChat({ ...BASE, model: "gpt-5.6-sol" }, [{ role: "user", content: "hi" }])) out.push(ev);
+      expect(out).toEqual([
+        {
+          type: "error",
+          error: "openai rate limit exceeded (429). Retry after 5s: You exceeded your current quota",
+          kind: "ratelimit",
+        },
+      ]);
+    } finally {
+      fetchMock.mockRestore();
+    }
+  });
+
+  it("503 HTML error page → http-kind error with status and stripped text", async () => {
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
+      new Response("<!DOCTYPE html><html><body><h1>503 Overloaded</h1></body></html>", { status: 503 }),
+    );
+    try {
+      const out: StreamEvent[] = [];
+      for await (const ev of streamChat({ ...BASE, model: "gpt-5.6-sol" }, [{ role: "user", content: "hi" }])) out.push(ev);
+      expect(out).toEqual([
+        {
+          type: "error",
+          error: "openai API error (503): 503 Overloaded",
+          kind: "http",
+        },
+      ]);
     } finally {
       fetchMock.mockRestore();
     }

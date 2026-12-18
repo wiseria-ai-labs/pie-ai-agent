@@ -11,7 +11,8 @@ import {
 import { listChanges } from "./changes";
 
 const DAY = 24 * 60 * 60 * 1000;
-const NOW = Date.parse("2026-11-14T12:00:00Z");
+// Relative to the real clock: searchHistory defaults to the last 30 days of Date.now().
+const NOW = Date.now();
 
 let hist: FakeHistory;
 

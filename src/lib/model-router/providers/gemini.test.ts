@@ -242,3 +242,51 @@ describe("Gemini native: schema, thought signatures, parallel results, ids", () 
     spy.mockRestore();
   });
 });
+
+describe("Gemini HTTP error formatting (#500)", () => {
+  const cfg: ModelConfig = {
+    provider: "gemini",
+    model: "gemini-2.0-flash",
+    apiKey: "AIza-key",
+    baseUrl: "https://generativelanguage.googleapis.com",
+  };
+
+  async function collectErr(status: number, body: string, headers?: Record<string, string>) {
+    const spy = vi
+      .spyOn(globalThis, "fetch")
+      .mockImplementation(async () => new Response(body, { status, headers }));
+    try {
+      const events: Array<{ type: string; error?: string }> = [];
+      for await (const ev of streamChat(cfg, [{ role: "user", content: "hi" }])) {
+        events.push(ev as { type: string; error?: string });
+      }
+      return events.find((e) => e.type === "error");
+    } finally {
+      spy.mockRestore();
+    }
+  }
+
+  it("401 / 403 include status code and upstream JSON message", async () => {
+    const err401 = await collectErr(401, '{"error":{"code":401,"message":"API key not valid."}}');
+    expect(err401?.error).toBe("Invalid Gemini API key (401): API key not valid.");
+
+    const err403 = await collectErr(403, '{"error":{"code":403,"message":"Generative Language API disabled"}}');
+    expect(err403?.error).toBe("Invalid Gemini API key (403): Generative Language API disabled");
+  });
+
+  it("429 includes status code and upstream RPM/quota message (supports array-wrapped JSON)", async () => {
+    const err = await collectErr(
+      429,
+      '[{"error":{"code":429,"message":"Quota exceeded for quota metric PerDay"}}]',
+    );
+    expect(err?.error).toBe("Gemini rate limit exceeded (429): Quota exceeded for quota metric PerDay");
+  });
+
+  it("503 HTML error page includes status code and strips HTML tags", async () => {
+    const err = await collectErr(
+      503,
+      "<!DOCTYPE html><html><head><title>503 Unavailable</title></head><body><h1>Backend temporarily down</h1></body></html>",
+    );
+    expect(err?.error).toBe("Gemini API error (503): Backend temporarily down");
+  });
+});

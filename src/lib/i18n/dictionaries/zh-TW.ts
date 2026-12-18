@@ -466,6 +466,8 @@ export const zhTWDict = {
     pausedDescription: "任務因 Service Worker 重啟而中斷。",
     resumeTaskAria: "恢復暫停的任務",
     resumeTask: "恢復任務",
+    retryTaskAria: "重試失敗的請求",
+    retryTask: "重試",
     dismissNotification: "關閉通知",
     pageContentReferences: "頁面內容引用",
     readyDescription: "我可以閱讀內容、點擊操作、填寫表單、管理分頁。任何有風險的操作都會等你核准。",

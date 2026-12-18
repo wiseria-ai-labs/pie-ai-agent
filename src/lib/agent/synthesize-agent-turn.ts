@@ -29,6 +29,7 @@ import { escapeUntrustedWrappers } from "./untrusted-wrappers";
 export type TerminationReason =
   | "success"
   | "fail"
+  | "llm-error"
   | "max-steps"
   | "abort"
   | "pure-text-reply";
@@ -147,8 +148,8 @@ export function synthesizeAgentTurnText(
     const safeSummary = escapeUntrustedWrappers(summary);
     body = `已完成: ${safeSummary}${stepListPart}`;
   } else {
-    // fail / max-steps / abort — include step list + reason
-    if (terminationReason === "fail") {
+    // fail / llm-error / max-steps / abort — include step list + reason
+    if (terminationReason === "fail" || terminationReason === "llm-error") {
       const safeSummary = escapeUntrustedWrappers(summary);
       body = `[任务失败] ${safeSummary}\n已执行 ${stepCount} 步${stepListPart}`;
     } else if (terminationReason === "max-steps") {

@@ -217,6 +217,7 @@ describe("runAgentLoop empty-completion replay", () => {
     expect(s.calls()).toBe(3);
     const err = emitted.find((m) => m.type === "chat-error");
     expect(String(err?.error)).toContain("empty response");
+    expect(err?.retryable).toBe(true);
   });
 
   it("abort during the replay wait stops without another request", async () => {

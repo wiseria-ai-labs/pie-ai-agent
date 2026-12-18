@@ -481,6 +481,8 @@ export const enDict = {
     pausedDescription: "Task interrupted by service worker restart.",
     resumeTaskAria: "Resume the paused task",
     resumeTask: "RESUME TASK",
+    retryTaskAria: "Retry failed request",
+    retryTask: "Retry",
     dismissNotification: "Dismiss notification",
     pageContentReferences: "page content references",
     readyDescription: "I can read it, click around, fill forms, manage tabs. Anything risky waits for your approval.",

@@ -808,14 +808,14 @@ export function buildSessionAgentTombstone(
 }
 
 /**
- * B（abort 保留历史）— 决定一次任务终止应写入 `session_${id}_agent` 的快照。（plan: docs/plans/2026-06-06-abort-preserve-history.md Task 1）
+ * B（abort / llm-error 保留历史）— 决定一次任务终止应写入 `session_${id}_agent` 的快照。（plan: docs/plans/2026-06-06-abort-preserve-history.md Task 1; Issue #500）
  *
- * - abort 且非 image 任务 → 返回 null：emitDone 跳过写入，保留最后一次
- *   per-step snapshot（完整 round-trip history + stepIndex>0），供下次
- *   chat-start 以 resume 风格续接（见 planAbortResumeSeed）。
- * - 其它（success / fail / max-steps，或 abort 但 hasImageContent）→ 写
+ * - abort / llm-error 且非 image 任务 → 返回 null：emitDone 跳过写入，保留最后一次
+ *   per-step snapshot（完整 round-trip history + stepIndex>0），供手动重试
+ *   （planRetryResumeSeed）或下次 chat-start 续接（planAbortResumeSeed）。
+ * - 其它（success / fail / max-steps，或 abort/llm-error 但 hasImageContent）→ 写
  *   tombstone 清空历史 + 折叠 synth 摘要，维持既有压缩行为。R14：image-bearing
- *   in-flight 不可 resume（字节不在 storage），故 abort+image 仍走压缩。
+ *   in-flight 不可 resume（字节不在 storage），故 image 任务仍走压缩。
  *
  * 纯函数，便于单测（emitDone 闭包本身耦合 Chrome 不可单测）。
  */
@@ -825,7 +825,12 @@ export function buildDoneSnapshot(
   synth: string | null,
   carryUsage: SessionAgentState["contextUsage"] | undefined,
 ): SessionAgentState | null {
-  if (terminationReason === "abort" && !hasImageContent) return null;
+  if (
+    (terminationReason === "abort" || terminationReason === "llm-error") &&
+    !hasImageContent
+  ) {
+    return null;
+  }
   return buildSessionAgentTombstone(synth ?? undefined, carryUsage);
 }
 
@@ -1452,13 +1457,17 @@ export async function runAgentLoop(ctx: AgentLoopContext): Promise<void> {
     // forces the SW write to land first; panel's chat-done arrives via
     // chrome.runtime IPC after this returns, so its persistMessages reads
     // the already-cleared meta.
-    // B — abort 保留 task-mode pin，使续接落在原任务 tab。其它终止照常降级。
-    // Skip applies to every abort flavor (in-flight cancel AND pre-pin early-exit); neither should downgrade a pin.
+    // B / #500 — abort 与 llm-error 保留 task-mode pin，使重试或续接落在原任务 tab。其它终止照常降级。
+    // Skip applies to every abort/llm-error flavor; neither should downgrade a pin.
     //
     // 保留 pin ≠ 锁住 pin：中断后残留的 pinMode='task' 曾经让整个
     // PinnedTabDropdown 置灰、用户无法增减 pin。锁的判定已改为 `streaming`
     // （见 PinnedTabDropdown / useSession），所以这里保留 pin 不再有副作用。
-    if (ctx.onTaskDone && terminationReason !== "abort") {
+    if (
+      ctx.onTaskDone &&
+      terminationReason !== "abort" &&
+      terminationReason !== "llm-error"
+    ) {
       try {
         await ctx.onTaskDone();
       } catch (e) {
@@ -2581,13 +2590,18 @@ export async function runAgentLoop(ctx: AgentLoopContext): Promise<void> {
         } else if (event.type === "ratelimit-wait") {
           emit(withSession({ type: "chat-ratelimit-wait", resumeAt: event.resumeAt }, sessionId));
         } else if (event.type === "error") {
-          emit(withSession({ type: "chat-error", error: event.error, kind: event.kind }, sessionId));
+          emit(
+            withSession(
+              { type: "chat-error", error: event.error, kind: event.kind, retryable: true },
+              sessionId,
+            ),
+          );
           await emitDone({
             type: "agent-done-task",
             success: false,
             summary: `LLM stream error: ${event.error}`,
             stepCount: stepIndex,
-          }, "fail");
+          }, "llm-error");
           return;
         }
       }
@@ -2750,13 +2764,13 @@ export async function runAgentLoop(ctx: AgentLoopContext): Promise<void> {
           "(stop_reason=length) — usually long reasoning consuming the output " +
           "budget. Raise the max output (maxTokens) for this instance, or " +
           "simplify the task and retry.";
-        emit(withSession({ type: "chat-error", error: msg }, sessionId));
+        emit(withSession({ type: "chat-error", error: msg, retryable: true }, sessionId));
         await emitDone({
           type: "agent-done-task",
           success: false,
           summary: msg,
           stepCount: stepIndex,
-        }, "fail");
+        }, "llm-error");
         return;
       }
       if (completion === "empty") {
@@ -2768,13 +2782,13 @@ export async function runAgentLoop(ctx: AgentLoopContext): Promise<void> {
           "The model returned an empty response (no text, no tool call). This " +
           "usually means the upstream provider or relay failed after accepting " +
           "the request. Check the provider's status, or try another model.";
-        emit(withSession({ type: "chat-error", error: msg }, sessionId));
+        emit(withSession({ type: "chat-error", error: msg, retryable: true }, sessionId));
         await emitDone({
           type: "agent-done-task",
           success: false,
           summary: msg,
           stepCount: stepIndex,
-        }, "fail");
+        }, "llm-error");
         return;
       }
       if (completion === "truncated-partial") {

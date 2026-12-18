@@ -1658,3 +1658,70 @@ describe("Chat — empty-state holiday home promo guide", () => {
     expect(screen.queryByTestId("holiday-home-banner")).toBeNull();
   });
 });
+
+describe("Chat — retry button on retryable LLM error banner (#500)", () => {
+  it("shows Retry button for retryable LLM errors and calls retryTask on click", async () => {
+    seedProvider("anthropic");
+    const retryTask = vi.fn();
+    render(
+      <Chat
+        providerLabel="Anthropic"
+        onOpenSettings={vi.fn()}
+        session={makeSession({
+          messages: [{ role: "user", content: "check page" }],
+          error: "Custom API error (503): Service Unavailable",
+          errorKind: "http",
+          errorRetryable: true,
+          retryTask,
+        })}
+      />,
+    );
+
+    const banner = await screen.findByRole("alert");
+    expect(banner.textContent).toContain("Custom API error (503): Service Unavailable");
+    const btn = screen.getByRole("button", { name: /Retry failed request/i });
+    expect(btn.textContent).toBe("Retry");
+
+    fireEvent.click(btn);
+    expect(retryTask).toHaveBeenCalledTimes(1);
+  });
+
+  it("hides Retry button for non-retryable local errors (e.g. No config selected)", async () => {
+    seedProvider("anthropic");
+    render(
+      <Chat
+        providerLabel="Anthropic"
+        onOpenSettings={vi.fn()}
+        session={makeSession({
+          messages: [{ role: "user", content: "check page" }],
+          error: "No config selected. Open Settings to create one.",
+          errorKind: null,
+          errorRetryable: false,
+        })}
+      />,
+    );
+
+    const banner = await screen.findByRole("alert");
+    expect(banner.textContent).toContain("No config selected");
+    expect(screen.queryByRole("button", { name: /Retry failed request/i })).toBeNull();
+  });
+
+  it("hides Retry button while streaming", async () => {
+    seedProvider("anthropic");
+    render(
+      <Chat
+        providerLabel="Anthropic"
+        onOpenSettings={vi.fn()}
+        session={makeSession({
+          messages: [{ role: "user", content: "check page" }],
+          streaming: true,
+          error: "Custom API error (503): Service Unavailable",
+          errorRetryable: true,
+        })}
+      />,
+    );
+
+    await screen.findByRole("alert");
+    expect(screen.queryByRole("button", { name: /Retry failed request/i })).toBeNull();
+  });
+});
