@@ -58,21 +58,70 @@ async function firstEvent(resp: Response) {
 }
 
 describe("openai-compat error.type → kind", () => {
-  it("401 → kind:auth (text unchanged)", async () => {
-    expect(await firstEvent(mockResponse(401, '{"error":{"type":"auth_error"}}')))
-      .toMatchObject({ type: "error", kind: "auth", error: "Invalid Pie 官方订阅 API key" });
+  it("401 → kind:auth with status and upstream message", async () => {
+    expect(
+      await firstEvent(
+        mockResponse(401, '{"error":{"type":"auth_error","message":"Incorrect API key provided"}}'),
+      ),
+    ).toMatchObject({
+      type: "error",
+      kind: "auth",
+      error: "Invalid Pie 官方订阅 API key (401): Incorrect API key provided",
+    });
   });
-  it("429 + budget_exceeded → kind:budget", async () => {
-    expect(await firstEvent(mockResponse(429, '{"error":{"type":"budget_exceeded"}}')))
-      .toMatchObject({ type: "error", kind: "budget" });
+  it("429 + budget_exceeded → kind:budget with status and upstream message", async () => {
+    expect(
+      await firstEvent(
+        mockResponse(429, '{"error":{"type":"budget_exceeded","message":"Monthly balance exhausted"}}'),
+      ),
+    ).toMatchObject({
+      type: "error",
+      kind: "budget",
+      error: "Pie 官方订阅: quota exhausted — manage your subscription (429): Monthly balance exhausted",
+    });
   });
-  it("429 plain → kind:ratelimit (text unchanged)", async () => {
-    expect(await firstEvent(mockResponse(429, '{"error":{"type":"rate_limit"}}', { "retry-after": "3" })))
-      .toMatchObject({ type: "error", kind: "ratelimit", error: "Pie 官方订阅 rate limit exceeded. Retry after 3s" });
+  it("429 RPM → kind:ratelimit with status, retry-after, and upstream message", async () => {
+    expect(
+      await firstEvent(
+        mockResponse(
+          429,
+          '{"error":{"type":"rate_limit","message":"Rate limit reached for requests per min (RPM)"}}',
+          { "retry-after": "3" },
+        ),
+      ),
+    ).toMatchObject({
+      type: "error",
+      kind: "ratelimit",
+      error: "Pie 官方订阅 rate limit exceeded (429). Retry after 3s: Rate limit reached for requests per min (RPM)",
+    });
   });
-  it("500 → kind:http", async () => {
+  it("429 insufficient_quota → kind:ratelimit surfaces quota detail so user distinguishes it from RPM", async () => {
+    expect(
+      await firstEvent(
+        mockResponse(
+          429,
+          '{"error":{"type":"insufficient_quota","message":"You exceeded your current quota, please check billing."}}',
+        ),
+      ),
+    ).toMatchObject({
+      type: "error",
+      kind: "ratelimit",
+      error: "Pie 官方订阅 rate limit exceeded (429): You exceeded your current quota, please check billing.",
+    });
+  });
+  it("500 → kind:http with status and body", async () => {
     expect(await firstEvent(mockResponse(500, "boom")))
-      .toMatchObject({ type: "error", kind: "http" });
+      .toMatchObject({ type: "error", kind: "http", error: "Pie 官方订阅 API error (500): boom" });
+  });
+  it("503 HTML error page → kind:http with status and stripped text (no raw HTML)", async () => {
+    const html =
+      "<!DOCTYPE html><html><head><title>503 Down</title><style>body{margin:0}</style></head><body><h1>503 Service Unavailable</h1><p>Try later</p></body></html>";
+    const ev = await firstEvent(mockResponse(503, html));
+    expect(ev).toMatchObject({ type: "error", kind: "http" });
+    expect((ev as { error: string }).error).toContain("(503)");
+    expect((ev as { error: string }).error).toContain("503 Service Unavailable");
+    expect((ev as { error: string }).error).not.toContain("<html>");
+    expect((ev as { error: string }).error).not.toContain("margin:0");
   });
   it("stream interrupted mid-flight → kind:network", async () => {
     expect(await firstEvent(mockBrokenStreamResponse()))

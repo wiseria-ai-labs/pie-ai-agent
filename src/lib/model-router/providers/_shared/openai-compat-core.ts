@@ -2,6 +2,7 @@ import type { ModelConfig } from "@/lib/model-router";
 import type { AgentMessage, ToolDefinition, StreamEvent } from "@/lib/model-router/types";
 import { readSSELines } from "@/lib/model-router/sse";
 import { fetchWithRetry } from "./fetch-retry";
+import { extractUpstreamErrorDetail, formatHttpProviderError } from "./error-format";
 import { createThinkTagSplitter } from "../../think-tag-splitter";
 
 /**
@@ -192,19 +193,36 @@ export async function* streamChatOpenAICompat(
   if (!response.ok) {
     const text = await response.text().catch(() => "");
     const name = displayProviderName(config);
+    const detail = extractUpstreamErrorDetail(text);
     let errorType: string | undefined;
     try { errorType = JSON.parse(text)?.error?.type; } catch { /* 非 JSON body */ }
     if (response.status === 401) {
-      yield { type: "error", error: `Invalid ${name} API key`, kind: "auth" };
+      yield {
+        type: "error",
+        error: formatHttpProviderError({ providerName: name, status: response.status, detail, category: "auth" }),
+        kind: "auth",
+      };
     } else if (response.status === 429) {
       if (errorType === "budget_exceeded") {
-        yield { type: "error", error: `${name}: quota exhausted — manage your subscription`, kind: "budget" };
+        yield {
+          type: "error",
+          error: formatHttpProviderError({ providerName: name, status: response.status, detail, category: "budget" }),
+          kind: "budget",
+        };
       } else {
         const retryAfter = response.headers.get("retry-after");
-        yield { type: "error", error: `${name} rate limit exceeded${retryAfter ? `. Retry after ${retryAfter}s` : ""}`, kind: "ratelimit" };
+        yield {
+          type: "error",
+          error: formatHttpProviderError({ providerName: name, status: response.status, detail, retryAfter, category: "ratelimit" }),
+          kind: "ratelimit",
+        };
       }
     } else {
-      yield { type: "error", error: `${name} API error (${response.status}): ${text}`, kind: "http" };
+      yield {
+        type: "error",
+        error: formatHttpProviderError({ providerName: name, status: response.status, detail, category: "http" }),
+        kind: "http",
+      };
     }
     return;
   }
@@ -277,7 +295,7 @@ export async function* streamChatOpenAICompat(
         // choices，不拦住就会被下面的判空 continue 当垃圾行丢掉，最终静默变成
         // 一次空回复（连带真实扣费）。对齐 providers/openai.ts 的既有形状透传。
         if (data.error) {
-          const m = typeof data.error === "string" ? data.error : (data.error.message ?? "stream error");
+          const m = extractUpstreamErrorDetail(data.error) || "stream error";
           yield { type: "error", error: `${displayProviderName(config)} API error: ${m}`, kind: "http" };
           return;
         }

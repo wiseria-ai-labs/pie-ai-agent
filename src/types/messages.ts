@@ -68,6 +68,18 @@ export interface ChatStartMessage {
    * active-tab capture.
    */
   anchorTabId?: number;
+  /**
+   * Issue #500 — manual retry triggered from a retryable error banner.
+   * When true:
+   *   - if the SW still holds a preserved in-flight checkpoint (`stepIndex > 0`,
+   *     non-image, no `lastTaskSynth`), it resumes `runAgentLoop` directly from
+   *     that raw `agentMessages` snapshot without appending a new user turn;
+   *   - otherwise (step-1 failure or R14 image tombstone), it replays `messages`
+   *     using the session's current instance/model selection;
+   *   - async title generation is skipped so retrying never fires an extra
+   *     concurrent LLM call or overwrites an existing title.
+   */
+  retry?: true;
 }
 
 export interface ChatAbortMessage {
@@ -191,6 +203,9 @@ export interface ChatErrorMessage {
   error: string;
   /** 错误分类，用于 UI 分流（额度耗尽弹订阅 CTA 等）。仅 LLM-stream 错误带，本地错误省略。 */
   kind?: ErrorKind;
+  /** Issue #500 — 标记本错误来自 agent loop 的模型 API 流失败，侧栏横幅据此渲染「重试」按钮。
+   *  SW 本地错误（未选配置、配置已删除、resume 拒绝等）一律不设此字段。 */
+  retryable?: true;
   /** M2-U2 — session routing. See ChatChunkMessage.sessionId. */
   sessionId: string;
 }

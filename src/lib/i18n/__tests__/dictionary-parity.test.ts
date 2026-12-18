@@ -70,4 +70,14 @@ describe("dictionary parity", () => {
     expect(LOCALE_REGISTRY["zh-TW"].dictionary.common.cancel).toBe("取消");
     expect(LOCALE_REGISTRY["zh-TW"].dictionary.common.save).toBe("儲存");
   });
+
+  it("retry button label and aria-label exist in all 6 locales (#500)", () => {
+    expect(enDict.chat.retryTask).toBe("Retry");
+    expect(zhCNDict.chat.retryTask).toBe("重试");
+    for (const locale of SUPPORTED_LOCALES) {
+      const chat = LOCALE_REGISTRY[locale].dictionary.chat;
+      expect(chat.retryTask.length, `${locale}: chat.retryTask`).toBeGreaterThan(0);
+      expect(chat.retryTaskAria.length, `${locale}: chat.retryTaskAria`).toBeGreaterThan(0);
+    }
+  });
 });

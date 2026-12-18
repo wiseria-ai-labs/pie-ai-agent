@@ -27,7 +27,11 @@ import {
   safeParseOrigin,
   mergeSessionAgentSnapshot,
 } from "@/lib/agent/loop";
-import { planAbortResumeSeed } from "@/lib/agent/abort-resume";
+import {
+  injectLastTaskSynth,
+  planAbortResumeSeed,
+  planRetryResumeSeed,
+} from "@/lib/agent/abort-resume";
 import { executeScriptAllFrames, type AllFramesInjectionOutcome } from "@/lib/agent/inject-all-frames";
 // Eval harness (dev-only). STATIC import is required: MV3 service workers do
 // NOT support runtime dynamic import(), so the bridge must be in the static
@@ -1420,6 +1424,7 @@ async function handleChatStream(
   gen: number,
   fallbackTitle?: string,
   anchorTabId?: number,
+  retry?: true,
 ) {
   const signal = abortController.signal;
   try {
@@ -1468,7 +1473,7 @@ async function handleChatStream(
     // the EXPANDED prompt to the SW, so a SW-side deriveTitleFromMessages would
     // produce a different string than the panel's, breaking the equality
     // race-guard forever — the panel's authoritative value avoids that.
-    if (messages.length === 1 && messages[0]?.role === "user") {
+    if (!retry && messages.length === 1 && messages[0]?.role === "user") {
       const firstUserContent = messages[0].content;
       const expectedFallback = await resolveTitleSentinel(
         fallbackTitle,
@@ -1505,9 +1510,11 @@ async function handleChatStream(
       }
     }
 
-    // U2 — validate messages array is non-empty (panel always sends at
-    // least the current user message; empty array is a wire bug).
-    if (messages.length === 0) {
+    // U2 — validate messages array is non-empty for normal chat-start (panel
+    // always sends at least the current user message; empty array is a wire bug).
+    // For manual retry (`retry: true`), allow checking for a preserved checkpoint
+    // first before requiring non-empty fallback messages.
+    if (!retry && messages.length === 0) {
       port.postMessage({
         type: "chat-error",
         // TODO(#354): SW-side chat-error, English fallback (wire-bug guard,
@@ -1518,37 +1525,7 @@ async function handleChatStream(
       return;
     }
 
-    // Issue #34 — if a prior abort left pending instructions, merge them
-    // into the last user message of the new task so the user's earlier
-    // mid-task additions aren't lost.
     await waitForTaskReclaim(sessionId);
-    const carryover = await drainPending(sessionId);
-    if (carryover.length > 0) {
-      const merged = mergeCarryoverIntoMessages(messages, carryover);
-      if (merged === messages) {
-        // mergeCarryoverIntoMessages returns the original ref when the last
-        // message isn't a user string — log and drop carryover.
-        console.warn(
-          `[sw] chat-start drained ${carryover.length} pending instruction(s) but ` +
-          `last message is not a user string — items dropped`,
-        );
-      } else {
-        messages = merged;
-        if (isCurrentTask(sessionId, gen)) {
-          port.postMessage({
-            type: "chat-instructions-consumed",
-            sessionId,
-            chatMessageIds: carryover.map((instruction) => instruction.chatMessageId),
-          });
-        }
-      }
-      // Broadcast empty pending so panel removes pending decorations
-      await broadcastInstructionState((m) => port.postMessage(m), sessionId);
-    }
-
-    // U2 — task is always the last message (panel sendMessage puts the
-    // current user prompt last; this replaces the old reverse-find).
-    const task = messages[messages.length - 1]!.content;
 
     // U2 — lastTaskSynth injection (Half B SW-side synth).
     // AD1 fix: lastTaskSynth was moved from SessionMeta to SessionAgentState
@@ -1595,16 +1572,7 @@ async function handleChatStream(
       },
     );
 
-    // Step 2: read lastTaskSynth from agent state (post-AD1 location).
-    // AD1 fix: fetch synthMeta in parallel with synthAgent here, AFTER
-    // upgradeAutoToTaskAtChatStart has run above. The early chatSessionMeta
-    // (line ~1016) is stale for auto-mode sessions: upgradeAutoToTaskAtChatStart
-    // writes pinMode='task' + pinnedTabs[] AFTER chatSessionMeta was loaded,
-    // so reusing it would cause getPrimaryPin/getEffectivePinMode to miss the
-    // freshly-captured pin — regression of M5 invariants.
-    // Note: title generation (above) uses messages.length === 1 which
-    // is evaluated BEFORE this injection, so the injected synth never
-    // accidentally counts as a second message for title-gen purposes.
+    // Step 2: read lastTaskSynth and preserved checkpoint from agent state.
     const [synthAgent, synthMeta] = await Promise.all([
       getSessionAgent(sessionId),
       getSessionMeta(sessionId),
@@ -1625,22 +1593,77 @@ async function handleChatStream(
       });
     }
 
+    // Issue #500 — manual retry checks for a preserved non-image checkpoint
+    // first. When present, resume raw agentMessages verbatim without appending
+    // a new user turn; any queued pending instructions stay in storage so
+    // runAgentLoop drains them directly into history on the first iteration.
+    const retryResume = retry ? planRetryResumeSeed(synthAgent ?? null) : null;
+
+    if (!retryResume) {
+      if (messages.length === 0) {
+        port.postMessage({
+          type: "chat-error",
+          error: "Conversation history is empty — please send again.",
+          sessionId,
+        });
+        return;
+      }
+
+      // Issue #34 — if a prior abort left pending instructions, merge them
+      // into the last user message of the new task so the user's earlier
+      // mid-task additions aren't lost.
+      const carryover = await drainPending(sessionId);
+      if (carryover.length > 0) {
+        const merged = mergeCarryoverIntoMessages(messages, carryover);
+        if (merged === messages) {
+          // mergeCarryoverIntoMessages returns the original ref when the last
+          // message isn't a user string — log and drop carryover.
+          console.warn(
+            `[sw] chat-start drained ${carryover.length} pending instruction(s) but ` +
+            `last message is not a user string — items dropped`,
+          );
+        } else {
+          messages = merged;
+          if (isCurrentTask(sessionId, gen)) {
+            port.postMessage({
+              type: "chat-instructions-consumed",
+              sessionId,
+              chatMessageIds: carryover.map((instruction) => instruction.chatMessageId),
+            });
+          }
+        }
+        // Broadcast empty pending so panel removes pending decorations
+        await broadcastInstructionState((m) => port.postMessage(m), sessionId);
+      }
+    }
+
+    // U2 — task is always the last message on fresh/abort-resume sends; on
+    // checkpoint retry pull from the checkpoint's first user turn (mirrors
+    // handleResumeRequest).
+    let task: string;
+    if (retryResume) {
+      const firstUser = retryResume.resumedAgentMessages.find((m) => m.role === "user");
+      task =
+        firstUser && typeof firstUser.content === "string"
+          ? firstUser.content
+          : (messages[messages.length - 1]?.content ?? "(retried task)");
+    } else {
+      task = messages[messages.length - 1]!.content;
+    }
+
     const lastTaskSynth = synthAgent?.lastTaskSynth ?? null;
 
-    // B — abort 续接：若 synthAgent 是一个 abort 留下的 in-flight 中断点，
-    // 以完整 raw 历史续接（在末尾追加用户新消息），而非从 panel 文本重建。
-    // 与 lastTaskSynth 互斥：abort 不生成 synth；success/fail 清空历史。
-    const abortResume = planAbortResumeSeed(synthAgent ?? null, messages);
+    // B — abort 续接：若 synthAgent 是一个 abort 或 llm-error 留下的 in-flight 中断点，
+    // 且用户改发了新消息（非 retry），以完整 raw 历史续接（在末尾追加用户新消息）。
+    // 与 lastTaskSynth 互斥：abort / llm-error（非 image）不生成 synth；success/fail 清空历史。
+    const abortResume = retry ? null : planAbortResumeSeed(synthAgent ?? null, messages);
+    const resumeSeed = retryResume ?? abortResume;
 
     let effectiveMessages = messages;
-    if (!abortResume && lastTaskSynth) {
-      // Insert the synth assistant turn before the last user message.
-      // Build a new array — never mutate the input.
-      effectiveMessages = [
-        ...messages.slice(0, -1),
-        { role: "assistant" as const, content: lastTaskSynth },
-        messages[messages.length - 1]!,
-      ];
+    if (!resumeSeed && lastTaskSynth) {
+      // Insert the synth assistant turn before the last user message (preserving
+      // a leading user turn even on single-message Turn-1 image-task retries).
+      effectiveMessages = injectLastTaskSynth(messages, lastTaskSynth);
       // One-shot consume: clear so the next chat-start starts fresh.
       clearLastTaskSynth(sessionId).catch((e) => {
         console.warn(
@@ -1685,7 +1708,8 @@ async function handleChatStream(
       // synthMeta is post-upgradeAutoToTaskAtChatStart (fetched after the
       // upgrade at line 1035), so pinnedTabs[] reflects the upgraded state.
       pinnedTabs: sessionMeta?.pinnedTabs ?? [],
-      initialFocusTabId: sessionMeta?.pinnedTabs?.[0]?.tabId,
+      initialFocusTabId:
+        retryResume?.initialFocusTabId ?? sessionMeta?.pinnedTabs?.[0]?.tabId,
       // Issue #473 — the panel-captured send-time anchor. The loop's startup
       // fallback (only reachable when pinnedTabs[] is empty) resolves this id
       // instead of querying the active tab.
@@ -1701,13 +1725,16 @@ async function handleChatStream(
       // M5 — auto-unpin task-mode pin at task end (chat-start path).
       // clearTaskPinAtSessionEnd returns Promise<boolean>; onTaskDone expects Promise<void>.
       onTaskDone: async () => { await clearTaskPinAtSessionEnd(sessionId); },
-      // B — abort 続接走 resume 风格 seed（完整 raw 历史 + 追加新 user turn）；
+      // B / #500 — retry 或 abort 续接走 resume 风格 seed（完整 raw 历史）；
       // 否则走多轮重建（effectiveMessages，可能含 lastTaskSynth 注入）。
-      ...(abortResume
+      ...(resumeSeed
         ? {
-            resumedAgentMessages: abortResume.resumedAgentMessages,
-            resumedFromStep: abortResume.resumedFromStep,
-            resumedHasImageContent: abortResume.resumedHasImageContent,
+            resumedAgentMessages: resumeSeed.resumedAgentMessages,
+            resumedFromStep: resumeSeed.resumedFromStep,
+            resumedHasImageContent: resumeSeed.resumedHasImageContent,
+            ...(retryResume?.resumedActiveToolGroups
+              ? { resumedActiveToolGroups: retryResume.resumedActiveToolGroups }
+              : {}),
           }
         : { messages: effectiveMessages }),
       // U4 — telemetry: fire-and-forget; crypto.subtle may be async but
@@ -1843,6 +1870,7 @@ chrome.runtime.onConnect.addListener((port) => {
         beginTask(message.sessionId),
         message.fallbackTitle,
         message.anchorTabId,
+        message.retry,
       );
     } else if (message.type === "chat-abort") {
       abortRotation.current.abort();

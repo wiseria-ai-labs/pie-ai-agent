@@ -15,6 +15,8 @@ import type {
   StreamEvent,
 } from "@/lib/model-router/types";
 import { parseTextToolInvocations } from "@/lib/agent/text-tool-invocation";
+import { displayProviderName } from "./openai-compat-core";
+import { extractAnthropicSdkErrorDetail, formatHttpProviderError } from "./error-format";
 
 export interface AnthropicSdkHooks {
   /** Appended to config.baseUrl before the SDK's own `/v1/messages` suffix.
@@ -350,14 +352,25 @@ export async function* streamChatAnthropicSdk(
     yield { type: "done", stopReason, usage: finalUsage };
   } catch (e) {
     if (signal?.aborted || e instanceof Anthropic.APIUserAbortError) return;
-    const name = config.provider;
+    const name = displayProviderName(config);
     if (e instanceof Anthropic.APIError) {
+      const detail = extractAnthropicSdkErrorDetail(e);
       if (e.status === 401) {
-        yield { type: "error", error: `Invalid ${name} API key` };
+        yield {
+          type: "error",
+          error: formatHttpProviderError({ providerName: name, status: e.status, detail, category: "auth" }),
+        };
       } else if (e.status === 429) {
-        yield { type: "error", error: `${name} rate limit exceeded` };
+        const retryAfter = e.headers?.get("retry-after");
+        yield {
+          type: "error",
+          error: formatHttpProviderError({ providerName: name, status: e.status, detail, retryAfter, category: "ratelimit" }),
+        };
       } else {
-        yield { type: "error", error: `${name} API error (${e.status}): ${e.message}` };
+        yield {
+          type: "error",
+          error: formatHttpProviderError({ providerName: name, status: e.status, detail, category: "http" }),
+        };
       }
       return;
     }

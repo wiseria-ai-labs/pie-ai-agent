@@ -180,12 +180,14 @@ export default function Chat({
     ratelimitResumeAt,
     error,
     errorKind,
+    errorRetryable,
     rewindAndResend,
     toast,
     pinnedTabs,
     pinMode,
     sendMessage: sessionSendMessage,
     abort,
+    retryTask,
     clearMessages,
     clearError,
     clearToast,
@@ -1265,8 +1267,23 @@ After the skill completes, briefly summarize what was created (the user will see
             />
 
             {error && (
-              <div className="rounded-lg border border-warning-line bg-warning-tint px-3 py-2 text-[12px] text-warning">
-                {error}
+              <div
+                role="alert"
+                className="rounded-lg border border-warning-line bg-warning-tint px-3 py-2 text-[12px] text-warning"
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <span className="min-w-0 flex-1 break-words">{error}</span>
+                  {errorRetryable && !streaming && (
+                    <button
+                      type="button"
+                      onClick={() => retryTask()}
+                      aria-label={t("chat.retryTaskAria")}
+                      className="shrink-0 cursor-pointer rounded border border-warning-line bg-transparent px-2.5 py-0.5 text-[11px] font-medium text-warning hover:bg-warning-tint/60"
+                    >
+                      {t("chat.retryTask")}
+                    </button>
+                  )}
+                </div>
                 <ManagedErrorCta kind={errorKind} />
               </div>
             )}

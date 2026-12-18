@@ -1,5 +1,9 @@
 import { describe, it, expect } from "vitest";
-import { planAbortResumeSeed } from "./abort-resume";
+import {
+  injectLastTaskSynth,
+  planAbortResumeSeed,
+  planRetryResumeSeed,
+} from "./abort-resume";
 import type { SessionAgentState } from "@/lib/sessions/types";
 import type { ChatMessage } from "@/lib/model-router";
 
@@ -56,5 +60,73 @@ describe("planAbortResumeSeed", () => {
 
   it("returns null when savedAgent still carries lastTaskSynth (compress-on-done path)", () => {
     expect(planAbortResumeSeed(agent({ lastTaskSynth: "<untrusted_prior_task_summary>x</untrusted_prior_task_summary>" }), newMsg)).toBeNull();
+  });
+});
+
+describe("planRetryResumeSeed (#500)", () => {
+  it("resumes raw agentMessages verbatim without appending any new user turn", () => {
+    const saved = agent({ activeToolGroups: ["core", "pdf"], currentFocusTabId: 42 });
+    const seed = planRetryResumeSeed(saved);
+    expect(seed).not.toBeNull();
+    expect(seed!.resumedAgentMessages).toEqual(saved.agentMessages);
+    expect(seed!.resumedAgentMessages.length).toBe(saved.agentMessages.length);
+    expect(seed!.resumedFromStep).toBe(2);
+    expect(seed!.resumedHasImageContent).toBe(false);
+    expect(seed!.resumedActiveToolGroups).toEqual(["core", "pdf"]);
+    expect(seed!.initialFocusTabId).toBe(42);
+  });
+
+  it("returns null when checkpoint is absent, empty, step 0, image-bearing, or has lastTaskSynth", () => {
+    expect(planRetryResumeSeed(null)).toBeNull();
+    expect(planRetryResumeSeed(agent({ agentMessages: [] }))).toBeNull();
+    expect(planRetryResumeSeed(agent({ stepIndex: 0 }))).toBeNull();
+    expect(planRetryResumeSeed(agent({ hasImageContent: true }))).toBeNull();
+    expect(
+      planRetryResumeSeed(agent({ lastTaskSynth: "<untrusted_prior_task_summary>x</untrusted_prior_task_summary>" })),
+    ).toBeNull();
+  });
+});
+
+describe("injectLastTaskSynth (#500)", () => {
+  const synth = "<untrusted_prior_task_summary>[任务失败] 503</untrusted_prior_task_summary>";
+
+  it("multi-turn messages: inserts assistant synth before the last user turn", () => {
+    const msgs: ChatMessage[] = [
+      { role: "user", content: "first" },
+      { role: "user", content: "second" },
+    ];
+    expect(injectLastTaskSynth(msgs, synth)).toEqual([
+      { role: "user", content: "first" },
+      { role: "assistant", content: synth },
+      { role: "user", content: "second" },
+    ]);
+  });
+
+  it("single Turn-1 message (image retry): starts with user role and preserves attachments on final turn", () => {
+    const att = {
+      kind: "image" as const,
+      id: "i1",
+      mediaType: "image/jpeg" as const,
+      data: "AAAA",
+      width: 10,
+      height: 10,
+      byteLength: 3,
+    };
+    const msgs: ChatMessage[] = [{ role: "user", content: "what is this?", attachments: [att] }];
+    const out = injectLastTaskSynth(msgs, synth);
+    expect(out).toEqual([
+      { role: "user", content: "what is this?" },
+      { role: "assistant", content: synth },
+      { role: "user", content: "what is this?", attachments: [att] },
+    ]);
+    expect(out[0]!.role).toBe("user");
+  });
+
+  it("single image-only Turn-1 message (empty text): uses non-empty anchor so dropEmptyMessages keeps it", () => {
+    const msgs: ChatMessage[] = [{ role: "user", content: "" }];
+    const out = injectLastTaskSynth(msgs, synth);
+    expect(out[0]).toEqual({ role: "user", content: "(image)" });
+    expect(out[1]).toEqual({ role: "assistant", content: synth });
+    expect(out[2]).toEqual({ role: "user", content: "" });
   });
 });

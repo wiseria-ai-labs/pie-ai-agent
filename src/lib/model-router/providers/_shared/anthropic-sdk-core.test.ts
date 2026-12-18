@@ -291,7 +291,7 @@ describe("anthropic-sdk-core", () => {
     expect(breakpointIndices(bodyOf(fetchMock))).toHaveLength(0);
   });
 
-  it("maps a 401 to an Invalid API key error event", async () => {
+  it("maps a 401 to an Invalid API key error event with status and upstream message", async () => {
     vi.spyOn(globalThis, "fetch").mockResolvedValue(
       new Response('{"type":"error","error":{"type":"authentication_error","message":"bad key"}}', {
         status: 401,
@@ -301,7 +301,41 @@ describe("anthropic-sdk-core", () => {
     const events = await collect(streamChatAnthropicSdk(config(), [{ role: "user", content: "hi" }]));
     const err = events.find((e) => e.type === "error");
     expect(err).toBeTruthy();
-    expect((err as { error: string }).error).toContain("Invalid");
+    expect((err as { error: string }).error).toBe("Invalid anthropic API key (401): bad key");
+  });
+
+  it("maps a 429 to a rate limit error with status, retry-after, and upstream message", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
+      new Response(
+        '{"type":"error","error":{"type":"rate_limit_error","message":"Number of tokens exceeded per-minute limit"}}',
+        {
+          status: 429,
+          headers: { "content-type": "application/json", "retry-after": "2", "x-should-retry": "false" },
+        },
+      ),
+    );
+    const events = await collect(streamChatAnthropicSdk(config(), [{ role: "user", content: "hi" }]));
+    const err = events.find((e) => e.type === "error");
+    expect(err).toBeTruthy();
+    expect((err as { error: string }).error).toBe(
+      "anthropic rate limit exceeded (429). Retry after 2s: Number of tokens exceeded per-minute limit",
+    );
+  });
+
+  it("maps a 503 HTML error page to status + clean text without raw HTML", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
+      new Response(
+        "<!DOCTYPE html><html><head><title>503</title></head><body><h1>503 Service Unavailable</h1></body></html>",
+        {
+          status: 503,
+          headers: { "content-type": "text/html", "x-should-retry": "false" },
+        },
+      ),
+    );
+    const events = await collect(streamChatAnthropicSdk(config(), [{ role: "user", content: "hi" }]));
+    const err = events.find((e) => e.type === "error");
+    expect(err).toBeTruthy();
+    expect((err as { error: string }).error).toBe("anthropic API error (503): 503 Service Unavailable");
   });
 });
 

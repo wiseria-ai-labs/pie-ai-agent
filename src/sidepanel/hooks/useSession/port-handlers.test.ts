@@ -53,6 +53,55 @@ describe("port-handlers — handleMessage routing", () => {
         "s1",
         [{ role: "assistant", content: "partial" }],
       );
+      expect(slot.errorRetryable).toBe(false);
+    });
+
+    it("sets errorRetryable=true only when chat-error carries retryable: true, and agent-done-task preserves it (#500)", () => {
+      const deps = makeDeps();
+      deps.slotsRef.current.set("s1", {
+        ...EMPTY_SLOT,
+        streaming: true,
+        streamFinished: false,
+      });
+      const { handleMessage } = createPortHandlers(deps);
+      handleMessage({
+        type: "chat-error",
+        error: "Custom API error (503): overloaded",
+        kind: "http",
+        retryable: true,
+        sessionId: "s1",
+      });
+      expect(deps.slotsRef.current.get("s1")).toMatchObject({
+        error: "Custom API error (503): overloaded",
+        errorKind: "http",
+        errorRetryable: true,
+        streaming: false,
+      });
+
+      // emitDone immediately follows chat-error with agent-done-task — must NOT clear error/errorRetryable.
+      handleMessage({
+        type: "agent-done-task",
+        success: false,
+        summary: "LLM stream error: Custom API error (503): overloaded",
+        stepCount: 2,
+        sessionId: "s1",
+      });
+      expect(deps.slotsRef.current.get("s1")).toMatchObject({
+        error: "Custom API error (503): overloaded",
+        errorRetryable: true,
+        streaming: false,
+      });
+
+      // Subsequent non-retryable local SW error flips errorRetryable back to false.
+      handleMessage({
+        type: "chat-error",
+        error: "No config selected. Open Settings to create one.",
+        sessionId: "s1",
+      });
+      expect(deps.slotsRef.current.get("s1")).toMatchObject({
+        error: "No config selected. Open Settings to create one.",
+        errorRetryable: false,
+      });
     });
   });
 });

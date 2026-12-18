@@ -318,6 +318,8 @@ export const ptBRDict = {
     pausedDescription: "Tarefa interrompida pela reinicialização do service worker.",
     resumeTaskAria: "Retomar a tarefa pausada",
     resumeTask: "RETOMAR TAREFA",
+    retryTaskAria: "Tentar novamente a solicitação com falha",
+    retryTask: "Tentar novamente",
     dismissNotification: "Dispensar notificação",
     pageContentReferences: "referências ao conteúdo da página",
     readyDescription: "Posso ler, clicar, preencher formulários e gerenciar abas. Qualquer ação arriscada espera sua aprovação.",

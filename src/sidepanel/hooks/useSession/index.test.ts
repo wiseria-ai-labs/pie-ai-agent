@@ -1563,3 +1563,159 @@ describe("useSession — quote-needs-reconnect nudge", () => {
     expect(chromeMock.runtime.__ports).toHaveLength(1);
   });
 });
+
+describe("useSession — manual retry on LLM stream error (#500)", () => {
+  it("retryTask clears error, enters streaming without adding a duplicate user bubble, and sends chat-start with retry:true", async () => {
+    const { result } = renderHook(() => useSession());
+    await waitFor(() => expect(result.current.ready).toBe(true));
+    const sid = result.current.sessionId!;
+    const port = chromeMock.runtime.__ports[0]!;
+
+    await act(async () => {
+      result.current.sendMessage({ content: "check status" });
+    });
+    await waitFor(() => expect(result.current.streaming).toBe(true));
+
+    // Simulate step-1 tool completion then step-2 retryable LLM error.
+    act(() => {
+      emitWithSession(
+        port,
+        {
+          type: "agent-step",
+          stepIndex: 1,
+          tool: "read_page",
+          args: {},
+          status: "ok",
+          observation: "page ok",
+        },
+        sid,
+      );
+      emitWithSession(
+        port,
+        {
+          type: "chat-error",
+          error: "Custom API error (503): overloaded",
+          kind: "http",
+          retryable: true,
+        },
+        sid,
+      );
+      emitWithSession(
+        port,
+        {
+          type: "agent-done-task",
+          success: false,
+          summary: "LLM stream error: Custom API error (503): overloaded",
+          stepCount: 2,
+        },
+        sid,
+      );
+    });
+
+    await waitFor(() => expect(result.current.streaming).toBe(false));
+    expect(result.current.error).toBe("Custom API error (503): overloaded");
+    expect(result.current.errorRetryable).toBe(true);
+    const userCountBefore = result.current.messages.filter((m) => m.role === "user").length;
+    expect(userCountBefore).toBe(1);
+
+    port.postMessage.mockClear();
+
+    await act(async () => {
+      result.current.retryTask();
+    });
+
+    await waitFor(() => {
+      expect(port.postMessage).toHaveBeenCalledWith(
+        expect.objectContaining({
+          type: "chat-start",
+          sessionId: sid,
+          retry: true,
+          messages: [{ role: "user", content: "check status" }],
+        }),
+      );
+    });
+    expect(result.current.streaming).toBe(true);
+    expect(result.current.error).toBeNull();
+    expect(result.current.errorRetryable).toBe(false);
+    // No duplicate user bubble added.
+    expect(result.current.messages.filter((m) => m.role === "user").length).toBe(1);
+
+    // If retry fails again with retryable error, button remains available for another click.
+    act(() => {
+      emitWithSession(
+        port,
+        {
+          type: "chat-error",
+          error: "Custom API error (503): still overloaded",
+          kind: "http",
+          retryable: true,
+        },
+        sid,
+      );
+    });
+    await waitFor(() => expect(result.current.streaming).toBe(false));
+    expect(result.current.error).toBe("Custom API error (503): still overloaded");
+    expect(result.current.errorRetryable).toBe(true);
+  });
+
+  it("sending a new message clears errorRetryable and sends a normal non-retry chat-start", async () => {
+    const { result } = renderHook(() => useSession());
+    await waitFor(() => expect(result.current.ready).toBe(true));
+    const sid = result.current.sessionId!;
+    const port = chromeMock.runtime.__ports[0]!;
+
+    await act(async () => {
+      result.current.sendMessage({ content: "first prompt" });
+    });
+    act(() => {
+      emitWithSession(
+        port,
+        { type: "chat-error", error: "OpenAI API error (503): down", kind: "http", retryable: true },
+        sid,
+      );
+    });
+    await waitFor(() => expect(result.current.errorRetryable).toBe(true));
+
+    port.postMessage.mockClear();
+    await act(async () => {
+      result.current.sendMessage({ content: "different prompt" });
+    });
+
+    expect(result.current.error).toBeNull();
+    expect(result.current.errorRetryable).toBe(false);
+    await waitFor(() => {
+      const startCall = port.postMessage.mock.calls.find(
+        (c) => (c[0] as { type: string }).type === "chat-start",
+      );
+      expect(startCall).toBeDefined();
+      expect((startCall![0] as { retry?: boolean }).retry).toBeUndefined();
+    });
+  });
+
+  it("retryTask is a no-op when the error is non-retryable (local SW error)", async () => {
+    const { result } = renderHook(() => useSession());
+    await waitFor(() => expect(result.current.ready).toBe(true));
+    const sid = result.current.sessionId!;
+    const port = chromeMock.runtime.__ports[0]!;
+
+    await act(async () => {
+      result.current.sendMessage({ content: "hello" });
+    });
+    act(() => {
+      emitWithSession(
+        port,
+        { type: "chat-error", error: "No config selected. Open Settings to create one." },
+        sid,
+      );
+    });
+    await waitFor(() => expect(result.current.streaming).toBe(false));
+    expect(result.current.errorRetryable).toBe(false);
+
+    port.postMessage.mockClear();
+    await act(async () => {
+      result.current.retryTask();
+    });
+    expect(port.postMessage).not.toHaveBeenCalled();
+    expect(result.current.streaming).toBe(false);
+  });
+});

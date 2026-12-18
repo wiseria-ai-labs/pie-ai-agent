@@ -56,3 +56,69 @@ export function planAbortResumeSeed(
     resumedHasImageContent: savedAgent.hasImageContent,
   };
 }
+
+export interface RetryResumeSeed extends AbortResumeSeed {
+  resumedActiveToolGroups?: string[];
+  initialFocusTabId?: number;
+}
+
+/**
+ * Issue #500 — manual retry after an LLM stream error.
+ *
+ * When the session still holds a preserved in-flight checkpoint (`stepIndex > 0`,
+ * non-empty `agentMessages`, non-image, no `lastTaskSynth`), resume directly
+ * from that raw history WITHOUT appending a new user turn so previously
+ * completed tool steps are not re-executed.
+ *
+ * Returns `null` when no checkpoint exists (step-1 failure or R14 image
+ * tombstone); caller falls back to replaying the user's messages.
+ */
+export function planRetryResumeSeed(
+  savedAgent: SessionAgentState | null,
+): RetryResumeSeed | null {
+  if (!savedAgent) return null;
+  if (savedAgent.lastTaskSynth != null) return null;
+  if (savedAgent.agentMessages.length === 0 || savedAgent.stepIndex <= 0) return null;
+  if (savedAgent.hasImageContent) return null;
+
+  return {
+    resumedAgentMessages: savedAgent.agentMessages,
+    resumedFromStep: savedAgent.stepIndex,
+    resumedHasImageContent: savedAgent.hasImageContent,
+    ...(savedAgent.activeToolGroups ? { resumedActiveToolGroups: savedAgent.activeToolGroups } : {}),
+    ...(savedAgent.currentFocusTabId !== undefined
+      ? { initialFocusTabId: savedAgent.currentFocusTabId }
+      : {}),
+  };
+}
+
+/**
+ * Insert a `lastTaskSynth` assistant turn before the final user message.
+ *
+ * Normal multi-turn paths have `messages.length > 1` so `messages[0]` is
+ * already a user message. When retrying a failed Turn-1 image task (R14
+ * compressed it into a tombstone with `lastTaskSynth`), `messages` has length 1
+ * (no duplicate user bubble was added); inserting `assistant` at index 0 would
+ * violate Anthropic/Gemini's "first message must be user" rule. Prepend a
+ * non-empty user anchor in that case to keep strict `user → assistant → user`
+ * alternation while preserving any attachments on the live final user turn.
+ */
+export function injectLastTaskSynth(
+  messages: ChatMessage[],
+  lastTaskSynth: string,
+): ChatMessage[] {
+  if (messages.length === 0) return messages;
+  const last = messages[messages.length - 1]!;
+  if (messages.length > 1) {
+    return [
+      ...messages.slice(0, -1),
+      { role: "assistant" as const, content: lastTaskSynth },
+      last,
+    ];
+  }
+  return [
+    { role: "user" as const, content: last.content || "(image)" },
+    { role: "assistant" as const, content: lastTaskSynth },
+    last,
+  ];
+}

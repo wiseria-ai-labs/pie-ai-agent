@@ -2,6 +2,7 @@ import type { ModelConfig } from "@/lib/model-router";
 import type { AgentMessage, ToolDefinition, StreamEvent } from "@/lib/model-router/types";
 import { readSSELines } from "@/lib/model-router/sse";
 import { fetchWithRetry } from "./_shared/fetch-retry";
+import { extractUpstreamErrorDetail, formatHttpProviderError } from "./_shared/error-format";
 
 interface GeminiPart {
   text?: string;
@@ -138,12 +139,23 @@ export async function* streamChat(
 
   if (!response.ok) {
     const text = await response.text().catch(() => "");
+    const detail = extractUpstreamErrorDetail(text);
     if (response.status === 401 || response.status === 403) {
-      yield { type: "error", error: "Invalid Gemini API key" };
+      yield {
+        type: "error",
+        error: formatHttpProviderError({ providerName: "Gemini", status: response.status, detail, category: "auth" }),
+      };
     } else if (response.status === 429) {
-      yield { type: "error", error: "Gemini rate limit exceeded" };
+      const retryAfter = response.headers.get("retry-after");
+      yield {
+        type: "error",
+        error: formatHttpProviderError({ providerName: "Gemini", status: response.status, detail, retryAfter, category: "ratelimit" }),
+      };
     } else {
-      yield { type: "error", error: `Gemini API error (${response.status}): ${text}` };
+      yield {
+        type: "error",
+        error: formatHttpProviderError({ providerName: "Gemini", status: response.status, detail, category: "http" }),
+      };
     }
     return;
   }
