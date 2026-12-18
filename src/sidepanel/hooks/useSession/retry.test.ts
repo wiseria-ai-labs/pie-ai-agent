@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildRetryChatMessages } from "./retry";
+import { buildRetryChatMessages, dropRetriedFailure } from "./retry";
 import type { DisplayMessage } from "@/types";
 
 describe("buildRetryChatMessages (#500)", () => {
@@ -65,5 +65,22 @@ describe("buildRetryChatMessages (#500)", () => {
     expect(buildRetryChatMessages(msgs, new Set(["q-1"]))).toEqual([
       { role: "user", content: "original task" },
     ]);
+  });
+});
+
+describe("dropRetriedFailure (#500)", () => {
+  const fail: DisplayMessage = { role: "agent-summary", success: false, summary: "LLM stream error: 503", stepCount: 1 };
+
+  it("drops the failed summary being retried, keeping queued instructions after it", () => {
+    const queued: DisplayMessage = { role: "user", content: "also do X", id: "q1" };
+    const msgs: DisplayMessage[] = [{ role: "user", content: "go" }, fail, queued];
+    expect(dropRetriedFailure(msgs, new Set(["q1"]))).toEqual([{ role: "user", content: "go" }, queued]);
+  });
+
+  it("leaves older failures and successful summaries alone", () => {
+    const older: DisplayMessage[] = [{ role: "user", content: "a" }, fail, { role: "user", content: "b" }];
+    expect(dropRetriedFailure(older)).toBe(older);
+    const ok: DisplayMessage[] = [{ role: "user", content: "a" }, { ...fail, success: true } as DisplayMessage];
+    expect(dropRetriedFailure(ok)).toBe(ok);
   });
 });
