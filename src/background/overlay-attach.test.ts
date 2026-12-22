@@ -13,7 +13,9 @@ import {
   detachOverlayRun,
   detachPanelFromRun,
   ensurePanelForOverlayRequest,
+  handleCapsuleAction,
   isOverlayRunLive,
+  markOverlayClosedByUser,
   startOverlayRun,
   wrapOverlayEmit,
 } from "./overlay";
@@ -142,5 +144,27 @@ describe("overlay run → side panel attach (detached run keeps streaming)", () 
 
   it("declines the handoff for sessions without an overlay run", async () => {
     await expect(ensurePanelForOverlayRequest("no-run")).resolves.toBe(false);
+  });
+
+  it("capsule follows the agent's tab and clears the tab it left", async () => {
+    const sid = "hop-1";
+    const runtime = startOverlayRun(sid, 21, fakePort() as unknown as chrome.runtime.Port, new AbortController());
+    const emit = wrapOverlayEmit(runtime, () => {});
+    markOverlayClosedByUser(sid);
+    const send = chrome.tabs.sendMessage as unknown as ReturnType<typeof vi.fn>;
+    send.mockClear();
+    emit({ type: "agent-step", sessionId: sid, stepIndex: 1, tool: "open_url", args: {}, status: "ok", focusTabId: 22 } as PortMessageToPanel);
+    emit(done(sid));
+    await new Promise((r) => setTimeout(r, 0));
+    const calls = send.mock.calls.map(([tab, m]) => [tab, (m as { state: { status: string } | null }).state?.status ?? null]);
+    expect(calls).toContainEqual([21, null]);
+    expect(calls.at(-1)).toEqual([22, "done"]);
+  });
+
+  it("a capsule the SW no longer tracks is dismissed on click", async () => {
+    const send = chrome.tabs.sendMessage as unknown as ReturnType<typeof vi.fn>;
+    send.mockClear();
+    await handleCapsuleAction("stop", "ghost-session", 31);
+    expect(send).toHaveBeenCalledWith(31, { type: "pie-capsule:state", state: null });
   });
 });

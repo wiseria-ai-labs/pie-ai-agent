@@ -240,10 +240,11 @@ function clearCapsule(rt: RunRuntime): void {
  * The user closed the overlay (Esc / outside click / ×). If the task is still
  * running, THAT is when the capsule appears — never merely because a tool ran.
  */
-export function markOverlayClosedByUser(sessionId: string | undefined, tabId?: number): void {
+export function markOverlayClosedByUser(sessionId: string | undefined): void {
   const rt = sessionId ? runs.get(sessionId) : undefined;
   if (!rt || rt.run.status !== "run") return;
-  if (typeof tabId === "number" && tabId !== rt.run.tabId) return;
+  // No tab check: after the agent moved tabs the closing document's tab no
+  // longer equals run.tabId, and refusing here left no surface at all.
   rt.capsuleShown = true;
   void pushCapsule(rt);
 }
@@ -277,6 +278,9 @@ export function wrapOverlayEmit(
     // Tool steps NEVER create it themselves (a bookmark write used to, which
     // collapsed the overlay for a tool that never touches the page).
     if (m.type === "agent-step" && runtime.capsuleShown) {
+      // The capsule follows the agent's tab; the tab it leaves must drop its
+      // copy, or that copy is stranded on "running" with dead buttons.
+      if (before.tabId !== runtime.run.tabId) void sendToTab(before.tabId, { type: CAPSULE_STATE, state: null });
       void pushCapsule(runtime);
     }
 
@@ -365,25 +369,38 @@ export async function handleCapsuleAction(
   sessionId: string | undefined,
   senderTabId: number | undefined,
 ): Promise<void> {
-  const rt = sessionId ? runs.get(sessionId) : undefined;
-  const targetSession = rt?.run.sessionId ?? (typeof senderTabId === "number" ? overlaySessionForTab(senderTabId) : null);
+  const targetSession = sessionId ?? (typeof senderTabId === "number" ? overlaySessionForTab(senderTabId) : null);
   if (!targetSession) return;
-  const tabId = rt?.run.tabId ?? senderTabId;
+  const rt = runs.get(targetSession);
+  // The tab the user clicked on is where the answer belongs.
+  const tabId = senderTabId ?? rt?.run.tabId;
 
-  if (action === "stop") {
+  if (action === "stop" && rt?.run.status === "run") {
     abortOverlayRun(targetSession);
     return;
   }
 
-  clearOverlayRun(targetSession);
-  if (typeof tabId === "number") await sendToTab(tabId, { type: CAPSULE_STATE, state: null });
+  // Panel before our own awaits: sidePanel.open needs the click's gesture.
+  if (action === "expand") void openSessionInPanel(targetSession, tabId);
+  // The panel owns the conversation now: later steps must not re-raise it.
+  if (rt) rt.capsuleShown = false;
 
-  if (action === "expand") {
-    await openSessionInPanel(targetSession, tabId);
-    return;
-  }
-  // view / retry — back to the conversation in place.
+  clearOverlayRun(targetSession);
+  // Clear every copy (the run may have moved tabs) — also a capsule the SW no
+  // longer knows about (SW restart), which otherwise could never be dismissed.
+  if (typeof tabId === "number") await sendToTab(tabId, { type: CAPSULE_STATE, state: null });
+  if (rt && rt.run.tabId !== tabId) await sendToTab(rt.run.tabId, { type: CAPSULE_STATE, state: null });
+
+  if (action === "expand" || action === "stop") return;
+  // view / retry — back to the conversation in place. The capsule may have
+  // followed the agent to a tab that never hosted this conversation; bind it
+  // so the resume finds this session instead of starting a blank one.
   if (typeof tabId === "number") {
+    const remembered = await recallOverlaySession(tabId);
+    if (remembered?.sessionId !== targetSession) {
+      const tab = await chrome.tabs.get(tabId).catch(() => undefined);
+      await rememberOverlaySession(tabId, targetSession, hostOf(tab?.url));
+    }
     await openOverlayOnTabId(tabId, {
       intent: "hotkey",
       selection: null,
@@ -593,11 +610,16 @@ export async function handleOmniboxInput(text: string): Promise<void> {
 
 /** Toolbar icon / handoff: open the side panel showing this session. */
 export async function openSessionInPanel(sessionId: string, tabId: number | undefined): Promise<void> {
-  await stashDeeplink(overlayPanelDeeplink(sessionId));
+  // sidePanel.open must run before any await or the click's user gesture is
+  // gone ("rejected by the browser"). The stash is queued first, so the panel's
+  // own read of session storage still sees it.
+  const stashed = stashDeeplink(overlayPanelDeeplink(sessionId));
   if (typeof tabId === "number") {
     openPanel({ tabId }, "overlay-handoff");
+    await stashed;
     return;
   }
+  await stashed;
   const tab = await queryActiveHostTab().catch(() => undefined);
   if (typeof tab?.id === "number") openPanel({ tabId: tab.id }, "overlay-handoff");
   else if (typeof tab?.windowId === "number") openPanel({ windowId: tab.windowId }, "overlay-handoff");

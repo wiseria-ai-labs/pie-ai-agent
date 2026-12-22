@@ -16,6 +16,8 @@ const HOST_ATTR = "data-pie-capsule";
 const EDGE = 18;
 
 let host: HTMLDivElement | null = null;
+/** Latest render's handlers; the click listener is attached once per host. */
+let currentHandlers: CapsuleHandlers | null = null;
 
 function ensureHost(): HTMLDivElement {
   if (host) return host;
@@ -23,7 +25,13 @@ function ensureHost(): HTMLDivElement {
   host.setAttribute(HOST_ATTR, "");
   markOwned(host);
   host.style.cssText = `position:fixed;right:${EDGE}px;bottom:${EDGE}px;z-index:2147483646;`;
-  host.attachShadow({ mode: "open" });
+  const shadow = host.attachShadow({ mode: "open" });
+  shadow.addEventListener("click", (e) => {
+    const btn = (e.target as HTMLElement | null)?.closest<HTMLButtonElement>("[data-act]");
+    if (!btn) return;
+    e.stopPropagation();
+    currentHandlers?.onAction(btn.dataset.act as CapsuleAction);
+  });
   document.documentElement.appendChild(host);
   return host;
 }
@@ -166,17 +174,13 @@ export function showCapsule(
     wrap.addEventListener("mouseleave", () => { pop.hidden = true; });
   }
 
-  shadow.addEventListener("click", (e) => {
-    const btn = (e.target as HTMLElement | null)?.closest<HTMLButtonElement>("[data-act]");
-    if (!btn) return;
-    e.stopPropagation();
-    handlers.onAction(btn.dataset.act as CapsuleAction);
-  });
+  currentHandlers = handlers;
 }
 
 export function hideCapsule(): void {
   host?.remove();
   host = null;
+  currentHandlers = null;
 }
 
 export function isCapsuleVisible(): boolean {
