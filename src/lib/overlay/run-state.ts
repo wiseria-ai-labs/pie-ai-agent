@@ -104,7 +104,7 @@ export function applyOverlayEmit(run: OverlayRun, msg: PortMessageToPanel): Over
       const base = flushAssistant(run);
       return {
         ...base,
-        status: msg.success ? "done" : "failed",
+        status: keepStopped(run, msg.success ? "done" : "failed"),
         doneLabel: msg.summary,
         pending: [
           ...base.pending,
@@ -120,7 +120,7 @@ export function applyOverlayEmit(run: OverlayRun, msg: PortMessageToPanel): Over
     }
     case "chat-error": {
       const base = flushAssistant(run);
-      return { ...base, status: "failed", doneLabel: msg.error };
+      return { ...base, status: keepStopped(run, "failed"), doneLabel: msg.error };
     }
     // Pie 2.0 memory rows — they are display messages like any other, so a
     // detached run must persist them too (the chip sits after the answer).
@@ -149,6 +149,11 @@ export function applyOverlayEmit(run: OverlayRun, msg: PortMessageToPanel): Over
     default:
       return run;
   }
+}
+
+/** The abort's own terminal event after Stop must not turn it into "failed". */
+function keepStopped(run: OverlayRun, next: OverlayRunStatus): OverlayRunStatus {
+  return run.status === "stopped" ? "stopped" : next;
 }
 
 export function markStopped(run: OverlayRun): OverlayRun {

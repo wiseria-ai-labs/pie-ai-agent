@@ -41,7 +41,7 @@ import {
   setSurfacePeekHidden,
 } from "./host";
 import { hideCapsule, setCapsulePeekHidden, setCapsuleSurfaceHidden, showCapsule } from "./capsule";
-import { beginPageGuard, endPageGuard } from "./page-guard";
+import { beginPageGuard, endPageGuard, isPageOperationActive } from "./page-guard";
 import { clearSelectionMemory, getLastSelectionRect, getRememberedTarget, rememberSelection, rememberTarget } from "./state";
 import { hideBubble } from "@/content/quote/floating-bubble";
 import { safeSendMessage } from "@/content/quote/safe-send-message";
@@ -103,6 +103,8 @@ function installPageListeners(): void {
     "pointerdown",
     (e) => {
       if (!isOverlayVisible()) return;
+      // The agent's own click (synthetic or CDP) is not the user leaving.
+      if (!e.isTrusted || isPageOperationActive()) return;
       const target = e.target;
       if (target instanceof Element && target.closest("[data-pie-overlay-host]")) return;
       // Selecting text in the page also starts with a pointerdown — treat it as
@@ -114,6 +116,7 @@ function installPageListeners(): void {
 
   document.addEventListener("keydown", (e) => {
     if (e.key !== "Escape") return;
+    if (!e.isTrusted || isPageOperationActive()) return; // agent's press_key, not the user
     if (isOverlayMounted() && isOverlayVisible()) {
       e.stopPropagation();
       closeFromUser();

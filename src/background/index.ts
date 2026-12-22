@@ -1121,7 +1121,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     // ALSO the only thing that may raise the capsule: the user closed the
     // overlay while work continues, so the capsule takes its place.
     const keep = shouldKeepOverlayDocument(m.sessionId);
-    if (keep) markOverlayClosedByUser(m.sessionId, sender.tab?.id);
+    if (keep) markOverlayClosedByUser(m.sessionId);
     sendResponse({ keep });
     return;
   }

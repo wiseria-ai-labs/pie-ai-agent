@@ -70,9 +70,17 @@ function targetRect(target: PageOperationTarget): RectLike | null | "unknown" {
 }
 
 let guarded = false;
+/** A page-DOM tool is executing (overlapping or not). Its pointer events are
+ *  the agent's, not the user's, so they must not count as "click outside". */
+let operating = false;
+
+export function isPageOperationActive(): boolean {
+  return operating;
+}
 
 /** Returns true when the card was hidden for this operation. */
 export function beginPageGuard(target: PageOperationTarget): boolean {
+  operating = true;
   const card = overlayHostRect();
   if (!card) return false;
   const rect = targetRect(target);
@@ -90,6 +98,7 @@ export function beginPageGuard(target: PageOperationTarget): boolean {
 }
 
 export function endPageGuard(): void {
+  operating = false;
   if (!guarded) return;
   guarded = false;
   setOperationHidden(false);
